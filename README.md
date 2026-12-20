@@ -228,7 +228,11 @@ Notes for Cohere Transcribe 2:
     If you select a different source language, the job stops with an error.
 *   It gives one time for each word. The app groups the words into subtitle cues:
     a new cue starts after a pause of 0.6 s or more, at the end of a sentence, or
-    when the cue would be longer than 2 lines of 42 characters or 6 s.
+    when the cue would be longer than 2 lines of 42 characters or 6 s. A cue
+    shorter than 1 s joins the next cue if the result stays in these size limits.
+*   In Auto Detect mode, the model can return a full Chinese or Japanese sentence
+    as one word. The app splits it after each punctuation mark and then at 42
+    characters, and divides its time in proportion to the characters.
 *   In Auto Detect mode, the model does not report the language that it detects.
     Detection is reliable only on clips of 4 s or longer.
 

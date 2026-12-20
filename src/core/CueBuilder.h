@@ -17,12 +17,18 @@ struct CueLimits {
   int maxChars = 84;           // 2 lines of maxLineChars.
   int maxLineChars = 42;       // A longer cue is split into 2 lines.
   qint64 maxDurationMs = 6000; // The longest time that one cue stays on screen.
+  // A shorter cue joins the next cue if the result stays in the size limits
+  // (2 lines of maxLineChars, maxChars and maxDurationMs). 0 turns it off.
+  qint64 minDurationMs = 1000;
   // Join all words without spaces. Set it for zh and ja: Cohere then gives
   // one token per word, digits included.
   bool noSpaces = false;
 };
 
 // Groups words into subtitle cues. A cue also ends after a word that ends a
-// sentence. Han, Hiragana and Katakana text is joined without spaces.
+// sentence. Han, Hiragana and Katakana text is joined without spaces. A CJK
+// word longer than maxLineChars (Cohere in auto mode can return a full
+// sentence as 1 word) is first split after its punctuation, then at
+// maxLineChars, with times in proportion to the characters.
 QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
                                    const CueLimits &limits = CueLimits());

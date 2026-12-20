@@ -74,10 +74,73 @@ QString wrapTwoLines(const QString &text, int maxLineChars) {
   return text; // One long word: leave it as it is.
 }
 
+bool containsCjk(const QString &text) {
+  for (QChar c : text)
+    if (isCjk(c))
+      return true;
+  return false;
+}
+
+// Splits a CJK word that is longer than maxLineChars: first after each
+// punctuation mark, then into pieces of maxLineChars. The time of the word is
+// divided in proportion to the characters.
+QList<TimedWord> splitLongCjkWords(const QList<TimedWord> &words,
+                                   int maxLineChars) {
+  static const QString breaks =
+      QString::fromUtf8("、。，！？；：,.!?;:");
+  QList<TimedWord> out;
+  for (const TimedWord &w : words) {
+    const QString text = w.text.trimmed();
+    if (text.size() <= maxLineChars || !containsCjk(text)) {
+      out.append(w);
+      continue;
+    }
+    QStringList pieces;
+    QString cur;
+    for (QChar c : text) {
+      cur += c;
+      if (breaks.contains(c)) {
+        pieces.append(cur);
+        cur.clear();
+      }
+    }
+    if (!cur.isEmpty())
+      pieces.append(cur);
+
+    const qint64 span = w.endMs - w.startMs;
+    const int total = text.size();
+    int before = 0;
+    for (const QString &piece : std::as_const(pieces)) {
+      for (int i = 0; i < piece.size(); i += maxLineChars) {
+        const QString part = piece.mid(i, maxLineChars);
+        TimedWord tw;
+        tw.startMs = w.startMs + span * before / total;
+        before += part.size();
+        tw.endMs = w.startMs + span * before / total;
+        tw.text = part;
+        out.append(tw);
+      }
+    }
+  }
+  return out;
+}
+
+QString joinText(const QString &a, const QString &b, bool noSpaces) {
+  return a + (noSpaces ? QString() : separator(a, b)) + b;
+}
+
+bool withinSize(const QString &text, qint64 startMs, qint64 endMs,
+                const CueLimits &limits) {
+  return text.size() <= limits.maxChars &&
+         fitsTwoLines(text, limits.maxLineChars) &&
+         endMs - startMs <= limits.maxDurationMs;
+}
+
 } // namespace
 
-QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
+QList<TranscriptSegment> buildCues(const QList<TimedWord> &input,
                                    const CueLimits &limits) {
+  const QList<TimedWord> words = splitLongCjkWords(input, limits.maxLineChars);
   QList<TranscriptSegment> cues;
   TranscriptSegment cur;
   bool open = false;
@@ -85,8 +148,6 @@ QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
   auto close = [&] {
     if (!open)
       return;
-    cur.index = cues.size() + 1;
-    cur.text = wrapTwoLines(cur.text, limits.maxLineChars);
     cues.append(cur);
     cur = TranscriptSegment();
     open = false;
@@ -98,13 +159,9 @@ QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
       continue;
 
     if (open) {
-      const QString sep = limits.noSpaces ? QString() : separator(cur.text, text);
-      const QString joined = cur.text + sep + text;
+      const QString joined = joinText(cur.text, text, limits.noSpaces);
       const bool pause = w.startMs - cur.endMs >= limits.maxGapMs;
-      const bool tooLong = joined.size() > limits.maxChars ||
-                           !fitsTwoLines(joined, limits.maxLineChars);
-      const bool tooSlow = w.endMs - cur.startMs > limits.maxDurationMs;
-      if (pause || tooLong || tooSlow)
+      if (pause || !withinSize(joined, cur.startMs, w.endMs, limits))
         close();
       else {
         cur.text = joined;
@@ -123,5 +180,25 @@ QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
       close();
   }
   close();
+
+  // Join a cue that is too short to read with the next cue, if it fits.
+  for (int i = 0; i + 1 < cues.size();) {
+    TranscriptSegment &c = cues[i];
+    const TranscriptSegment &next = cues[i + 1];
+    const QString joined = joinText(c.text, next.text, limits.noSpaces);
+    if (c.endMs - c.startMs < limits.minDurationMs &&
+        withinSize(joined, c.startMs, next.endMs, limits)) {
+      c.text = joined;
+      c.endMs = next.endMs;
+      cues.removeAt(i + 1);
+    } else {
+      ++i;
+    }
+  }
+
+  for (int i = 0; i < cues.size(); ++i) {
+    cues[i].index = i + 1;
+    cues[i].text = wrapTwoLines(cues[i].text, limits.maxLineChars);
+  }
   return cues;
 }

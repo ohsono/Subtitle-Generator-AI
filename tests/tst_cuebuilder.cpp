@@ -3,6 +3,20 @@
 
 namespace {
 TimedWord w(qint64 s, qint64 e, const QString &t) { return {s, e, t}; }
+
+// Limits with no minimum duration, to test one split rule at a time.
+CueLimits splitOnly() {
+  CueLimits l;
+  l.minDurationMs = 0;
+  return l;
+}
+
+QString flat(const QList<TranscriptSegment> &cues) {
+  QString all;
+  for (const auto &c : cues)
+    all += QString(c.text).remove('\n');
+  return all;
+}
 } // namespace
 
 class TestCueBuilder : public QObject {
@@ -27,7 +41,7 @@ private slots:
   }
 
   void pauseAtLimitStartsNewCue() {
-    auto cues = buildCues({w(0, 400, "one"), w(1000, 1300, "two")});
+    auto cues = buildCues({w(0, 400, "one"), w(1000, 1300, "two")}, splitOnly());
     QCOMPARE(cues.size(), 2);
     QCOMPARE(cues[0].text, QString("one"));
     QCOMPARE(cues[1].text, QString("two"));
@@ -36,14 +50,15 @@ private slots:
   }
 
   void pauseBelowLimitKeepsCue() {
-    auto cues = buildCues({w(0, 400, "one"), w(999, 1300, "two")});
+    auto cues = buildCues({w(0, 400, "one"), w(999, 1300, "two")}, splitOnly());
     QCOMPARE(cues.size(), 1);
   }
 
   void sentenceEndStartsNewCue() {
     auto cues = buildCues({w(0, 300, "Stop."), w(350, 600, "Go"),
                            w(650, 900, "now!"), w(950, 1200, "Why?"),
-                           w(1250, 1500, "Yes")});
+                           w(1250, 1500, "Yes")},
+                          splitOnly());
     QCOMPARE(cues.size(), 4);
     QCOMPARE(cues[0].text, QString("Stop."));
     QCOMPARE(cues[1].text, QString("Go now!"));
@@ -77,7 +92,8 @@ private slots:
   void longWordAloneMakesOneCue() {
     const QString longWord(100, QChar('x'));
     auto cues = buildCues({w(0, 100, "a"), w(100, 200, longWord),
-                           w(200, 300, "b")});
+                           w(200, 300, "b")},
+                          splitOnly());
     QCOMPARE(cues.size(), 3);
     QCOMPARE(cues[1].text, longWord);
   }
@@ -147,6 +163,76 @@ private slots:
     for (const auto &c : cues)
       for (const auto &l : c.text.split('\n'))
         QVERIFY2(l.size() <= 42, qPrintable(l));
+  }
+
+  // Item 3: a cue shorter than 1 s joins the next cue if the result fits.
+  void shortCueJoinsNextWhenItFits() {
+    auto cues = buildCues({w(14530, 14800, "and,"), w(14800, 15110, "uh,"),
+                           w(15720, 16000, "this"), w(16000, 16300, "is"),
+                           w(16300, 16600, "the"), w(16600, 18630, "closest")});
+    QCOMPARE(cues.size(), 1);
+    QCOMPARE(cues[0].text, QString("and, uh, this is the closest"));
+    QCOMPARE(cues[0].startMs, qint64(14530));
+    QCOMPARE(cues[0].endMs, qint64(18630));
+  }
+
+  void shortCueStaysWhenJoinPassesMaxDuration() {
+    auto cues = buildCues({w(19360, 20160, "short"),
+                           w(20960, 26320, "next")});
+    QCOMPARE(cues.size(), 2);
+  }
+
+  void shortCueStaysWhenJoinPassesTwoLines() {
+    auto cues = buildCues({w(0, 500, "Short."),
+                           w(600, 3000, QString(80, QChar('x')))});
+    QCOMPARE(cues.size(), 2);
+  }
+
+  void lastShortCueStays() {
+    auto cues = buildCues({w(0, 3000, "A long first cue."), w(3100, 3400, "End.")});
+    QCOMPARE(cues.size(), 2);
+    QCOMPARE(cues[1].text, QString("End."));
+  }
+
+  void joinedCuesAreNumberedInOrder() {
+    auto cues = buildCues({w(0, 300, "Hi."), w(400, 2000, "How are you?"),
+                           w(5000, 7000, "Fine, thanks.")});
+    QCOMPARE(cues.size(), 2);
+    QCOMPARE(cues[0].index, 1);
+    QCOMPARE(cues[1].index, 2);
+  }
+
+  // Item 1: in auto mode Cohere can return a whole CJK sentence as 1 word.
+  void longCjkWordSplitsAtPunctuation() {
+    const QString sentence = QString::fromUtf8(
+        "ペリー氏は、テキサスに戻って、今夜のコーカスの結果を見極めし、"
+        "この選挙戦で自分が進むべき道があるかどうかを判断すると述べましたが、"
+        "後に選挙戦に残り、1月21日のサウスカロライナ州の予備選に出馬すると述べました。");
+    auto cues = buildCues({w(1120, 26320, sentence)});
+    QVERIFY(cues.size() > 1);
+    QCOMPARE(flat(cues), sentence); // No text is lost and no space is added.
+    QCOMPARE(cues.first().startMs, qint64(1120));
+    QCOMPARE(cues.last().endMs, qint64(26320));
+    QVERIFY(cues[0].text.endsWith(QString::fromUtf8("、")));
+    for (int i = 0; i < cues.size(); ++i) {
+      for (const auto &l : cues[i].text.split('\n'))
+        QVERIFY2(l.size() <= 42, qPrintable(l));
+      QVERIFY(cues[i].startMs < cues[i].endMs);
+      if (i > 0)
+        QVERIFY(cues[i].startMs >= cues[i - 1].endMs);
+    }
+  }
+
+  void longCjkWordWithoutPunctuationSplitsAt42() {
+    const QString text(100, QChar(0x6F22)); // 100 x "漢"
+    auto cues = buildCues({w(0, 10000, text)}, splitOnly());
+    QCOMPARE(flat(cues), text);
+    for (const auto &c : cues)
+      for (const auto &l : c.text.split('\n'))
+        QVERIFY(l.size() <= 42);
+    // Times are in proportion to the characters: 42 of 100 chars = 4200 ms.
+    QCOMPARE(cues[0].startMs, qint64(0));
+    QCOMPARE(cues.last().endMs, qint64(10000));
   }
 
   void shortCueStaysOnOneLine() {
