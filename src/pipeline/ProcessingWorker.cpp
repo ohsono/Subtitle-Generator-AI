@@ -47,7 +47,9 @@ void ProcessingWorker::run() {
     return;
   }
 
-  emit progress(m_job.id, 5, "Transcribing");
+  // transcribe.cpp reports no progress during a run, so the stage text tells
+  // the user that the job is busy until the run ends.
+  emit progress(m_job.id, 5, "Transcribing (busy)");
   QStringList srtLines;
   QList<TranscriptSegment> segments;
   {
@@ -58,13 +60,17 @@ void ProcessingWorker::run() {
       emit progress(m_job.id, 5 + p * 80 / 100, "Transcribing");
     });
     if (!engine.loadModel(m_job.modelPath)) {
-      emit failed(m_job.id, "Could not load transcription model");
+      emit failed(m_job.id, engine.lastError().isEmpty()
+                                ? "Could not load transcription model"
+                                : engine.lastError());
       QFile::remove(tempWav);
       return;
     }
     if (!engine.transcribe(tempWav, segments, m_job.sourceLanguage,
                            m_job.fastMode)) {
-      emit failed(m_job.id, "Transcription failed");
+      emit failed(m_job.id, engine.lastError().isEmpty()
+                                ? "Transcription failed"
+                                : engine.lastError());
       QFile::remove(tempWav);
       return;
     }

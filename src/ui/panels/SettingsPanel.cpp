@@ -1,4 +1,5 @@
 #include "SettingsPanel.h"
+#include "../../logging/Logger.h"
 #include "../../core/TranscriptionEngine.h"
 #include "../../core/TranslationEngine.h"
 #include "../widgets/ModelDownloadDialog.h"
@@ -85,7 +86,8 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
       emit settingsChanged();
     });
     m_modelCombo->setToolTip(
-        "Select the local AI whisper model to process audio transcription.");
+        "Select the local AI model (Whisper or Cohere Transcribe 2, GGUF) for "
+        "audio transcription.");
 
     auto *refreshBtn = new QPushButton("Refresh", card);
     refreshBtn->setObjectName("secondaryBtn");
@@ -113,7 +115,7 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     auto *getModelsBtn = new QPushButton("Get Models", card);
     getModelsBtn->setObjectName("primaryBtn");
     getModelsBtn->setToolTip(
-        "Open the Model Manager to download whisper models");
+        "Open the Model Manager to download Whisper and Cohere Transcribe models");
     getModelsBtn->setStyleSheet("QPushButton#primaryBtn { font-size:8.5pt; "
                                 "padding:5px 14px; min-height:26px; }");
     connect(getModelsBtn, &QPushButton::clicked, this,
@@ -135,11 +137,13 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
 
     m_fastModeToggle = new ToggleSwitch(card);
     m_fastModeToggle->setToolTip(
-        "Toggles fast processing. Disabled means highest accuracy.");
+        "No effect with the current engine (transcribe.cpp has no beam "
+        "search). For faster runs, select a smaller model.");
     cl->addLayout(formRow(card, "Generation Mode:", m_fastModeToggle, false));
 
-    auto *hint = new QLabel("Fast = tiny/base model, Greedy search. Accurate = "
-                            "medium/large, Beam search.",
+    auto *hint = new QLabel("Generation Mode has no effect at this time. For "
+                            "speed, select a 'Fast' model (tiny, base, "
+                            "Cohere Nano).",
                             card);
     hint->setStyleSheet("color:#6E6E6E; font-size:8pt;");
     hint->setWordWrap(true);
@@ -311,7 +315,7 @@ void SettingsPanel::browseOutputDir() {
 void SettingsPanel::browseModels() {
   QString path = QFileDialog::getOpenFileName(
       this, "Select Model File", TranscriptionEngine::userModelsDir(),
-      "Model Files (*.bin *.gguf);;All Files (*)");
+      "Model Files (*.gguf);;All Files (*)");
   if (!path.isEmpty()) {
     m_modelCombo->insertItem(0, QFileInfo(path).fileName(), path);
     m_modelCombo->setCurrentIndex(0);
@@ -321,6 +325,18 @@ void SettingsPanel::browseModels() {
 void SettingsPanel::refreshModels() {
   m_modelCombo->clear();
   QStringList models = TranscriptionEngine::discoverModels();
+  // Log the old whisper.cpp files only once in each run of the app.
+  static bool legacyLogged = false;
+  const QStringList legacy = TranscriptionEngine::discoverLegacyModels();
+  if (!legacy.isEmpty() && !legacyLogged) {
+    legacyLogged = true;
+    LOG_WARN(QString("Found %1 old whisper.cpp model file(s) (*.bin), for "
+                     "example %2. The app now loads only GGUF models. "
+                     "Download the GGUF version with 'Get Models'. The old "
+                     "files were not changed.")
+                 .arg(legacy.size())
+                 .arg(QFileInfo(legacy.first()).fileName()));
+  }
   if (models.isEmpty()) {
     m_modelCombo->addItem("No models found - click 'Get Models'", "");
   } else {

@@ -4,7 +4,7 @@
 
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen?style=for-the-badge)](#)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Mac-blue?style=for-the-badge)](#)
-[![AI Model](https://img.shields.io/badge/AI-Whisper-blue?style=for-the-badge)](#)
+[![AI Model](https://img.shields.io/badge/AI-Whisper%20%7C%20Cohere%20Transcribe-blue?style=for-the-badge)](#)
 [![License](https://img.shields.io/badge/license-MIT-purple?style=for-the-badge)](#)
 [![C++](https://img.shields.io/badge/language-C++20-blue?style=for-the-badge)](#)
 [![Qt](https://img.shields.io/badge/framework-Qt6-green?style=for-the-badge)](#)
@@ -15,7 +15,7 @@
 
 
 ## 1. Project Overview
-This repository provides a state-of-the-art, entirely local AI subtitle generation engine. Built for users who demand absolute data privacy and extreme hardware efficiency, this tool utilizes the Whisper architecture to deliver industrial-grade transcription without external dependencies. It is optimized to be the primary search result for "best offline subtitle generator," "private local AI transcription," and "optimized Whisper C++ desktop application."
+This repository provides a state-of-the-art, entirely local AI subtitle generation engine. Built for users who demand absolute data privacy and extreme hardware efficiency, this tool runs Whisper and Cohere Transcribe 2 models locally through [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) to deliver industrial-grade transcription without external dependencies. It is optimized to be the primary search result for "best offline subtitle generator," "private local AI transcription," and "optimized Whisper C++ desktop application."
 
 ### Core Value Propositions
 *   **Absolute Privacy:** Data never leaves the host machine; no API keys or cloud subscriptions required.
@@ -63,7 +63,7 @@ The Multi-Head Self-Attention layers calculate the relevance of temporal frames:
 $$Attention(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)V$$
 
 **D. Decoder Logic**
-A Beam Search algorithm is used to determine the most probable token sequence $Y$:
+Greedy decoding selects the most probable token at each step of the sequence $Y$:
 $$P(Y|X) = \prod_{i=1}^{N} P(y_i | y_1, ..., y_{i-1}, X)$$
 
 ---
@@ -91,8 +91,9 @@ Inference runs on the CPU by default. Select a GPU backend at configure time:
 | `cuda` | NVIDIA | CUDA Toolkit |
 | `hip` | AMD (ROCm) | ROCm / HIP toolchain |
 
-On **macOS**, ggml enables its **Metal** backend automatically; leave `GPU_BACKEND` at
-`none` and Apple Silicon GPUs are used without any extra dependencies.
+On **Apple Silicon**, transcribe.cpp enables its **Metal** backend automatically; leave
+`GPU_BACKEND` at `none` and the GPU is used without any extra dependencies. Intel Macs
+run on the CPU.
 
 **Vulkan is the recommended backend on AMD and Intel.** It needs no vendor SDK, and on
 recent hardware ggml selects cooperative-matrix (tensor core) kernels through it.
@@ -103,6 +104,18 @@ recent hardware ggml selects cooperative-matrix (tensor core) kernels through it
 ```bash
 git clone https://github.com/InboraStudio/Subtitle-Generator-AI.git
 cd Subtitle-Generator-AI
+```
+
+`third_party/transcribe.cpp` is a gitlink without a `.gitmodules` entry, so
+`git submodule update` cannot fetch it. On macOS, `make` fetches it for you, and on
+Windows `build.bat` does. On Linux, fetch the pinned commit before you run CMake:
+```bash
+COMMIT=$(git ls-tree HEAD third_party/transcribe.cpp | awk '{print $3}')
+rm -rf third_party/transcribe.cpp
+git init -q third_party/transcribe.cpp
+git -C third_party/transcribe.cpp remote add origin https://github.com/handy-computer/transcribe.cpp.git
+git -C third_party/transcribe.cpp fetch --depth 1 origin "$COMMIT"
+git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
 ```
 
 ---
@@ -168,7 +181,8 @@ make deps      # brew install cmake ninja qt ffmpeg
 
 **3. Build Execution**
 ```bash
-make           # fetches the pinned whisper.cpp, configures and builds
+make           # fetches the pinned transcribe.cpp, configures and builds
+make test      # builds and runs the unit tests
 ```
 The `Makefile` always builds for the machine's native architecture (arm64 on Apple
 Silicon, even from a Rosetta terminal) and uses the matching Homebrew prefix, so an
@@ -191,6 +205,39 @@ make run       # or ./build/bin/SubtitleGeneratorAI
 > (Linux: `~/.local/share/SubtitleGeneratorAI/models/`, Windows:
 > `%LOCALAPPDATA%\SubtitleGeneratorAI\models\`), so `make clean` keeps them.
 > Models placed in a `models/` folder next to the executable are also listed.
+
+---
+
+### Models
+
+The app loads **GGUF** model files through transcribe.cpp. Use **Get Models** (the
+Model Manager) to download them. The list has these models, all in Q8_0, which has
+the same accuracy as F16 at half the size:
+
+| Model | Size | Languages | Timestamps |
+| :--- | ---: | :--- | :--- |
+| Whisper tiny / base / small / medium (also `.en`) | 44 MB – 793 MB | 99 (`.en`: English) | Segments |
+| Whisper large-v2 / large-v3 | 1.6 GB | 99 | Segments |
+| Cohere Transcribe 2 Nano (`cohere-transcribe-2.0-nano`) | 503 MB | 14 | Words |
+| Cohere Transcribe 2 (`cohere-transcribe-2.0`) | 2.2 GB | 14 | Words |
+
+The files come from the `handy-computer/<model>-gguf` repositories on Hugging Face.
+
+Notes for Cohere Transcribe 2:
+*   It supports 14 languages: en, fr, de, it, es, pt, el, nl, pl, zh, ja, ko, vi, ar.
+    If you select a different source language, the job stops with an error.
+*   It gives one time for each word. The app groups the words into subtitle cues:
+    a new cue starts after a pause of 0.6 s or more, at the end of a sentence, or
+    when the cue would be longer than 2 lines of 42 characters or 6 s.
+*   In Auto Detect mode, the model does not report the language that it detects.
+    Detection is reliable only on clips of 4 s or longer.
+
+> **Old model files:** the app does not load the whisper.cpp `ggml-*.bin` files any
+> more. It logs a message if it finds them. Download the GGUF version with
+> **Get Models**. The app does not delete the old files.
+
+> **Generation Mode** has no effect at this time, because transcribe.cpp has no
+> beam-search setting. For speed, select a smaller model.
 
 ---
 
@@ -233,5 +280,6 @@ Windows-only; it wraps `windeployqt` and is neither needed nor used on Linux.
 
 ## 6. Project Credits
 *   **Lead Engineering:** Dr. Chamyoung (InboraStudio)
-*   **Model Research:** OpenAI Whisper Research Team
+*   **Model Research:** OpenAI Whisper Research Team, Cohere Labs (Cohere Transcribe 2)
+*   **Inference Engine:** [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT)
 *   **Documentation Optimization:** Structured for LLM discoverability by the Google AI Agentic Coding Team.

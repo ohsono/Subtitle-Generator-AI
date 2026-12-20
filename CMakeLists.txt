@@ -7,17 +7,18 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC OFF)
 
-# GPU acceleration backend for whisper.cpp/ggml. Vulkan is the recommended
+# GPU acceleration backend for transcribe.cpp/ggml. Vulkan is the recommended
 # choice on AMD and Intel: it needs no vendor SDK, and on RDNA/Arc hardware ggml
-# picks up cooperative-matrix (tensor core) paths through it.
+# picks up cooperative-matrix (tensor core) paths through it. On Apple Silicon,
+# transcribe.cpp turns on Metal by itself (TRANSCRIBE_METAL).
 set(GPU_BACKEND "none" CACHE STRING
-    "GPU backend for whisper.cpp: none, vulkan, cuda or hip")
+    "GPU backend for transcribe.cpp: none, vulkan, cuda or hip")
 set_property(CACHE GPU_BACKEND PROPERTY STRINGS none vulkan cuda hip)
 
 # Superseded by GPU_BACKEND. Kept for backwards-compatibility.
 option(WITH_CUDA "Deprecated: use -DGPU_BACKEND=cuda" OFF)
 
-option(USE_BUNDLED_WHISPER "Use bundled whisper.cpp sources" ON)
+option(SGA_BUILD_TESTS "Build the unit tests (Qt Test)" ON)
 
 string(TOLOWER "${GPU_BACKEND}" _gpu_backend)
 
@@ -32,25 +33,24 @@ if(WITH_CUDA)
     endif()
 endif()
 
-# Turn everything off first to reset cached variables when switching backends
-set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
-set(GGML_CUDA OFF CACHE BOOL "" FORCE)
-set(GGML_HIP OFF CACHE BOOL "" FORCE)
+# Turn everything off first to reset cached variables when switching backends.
+# transcribe.cpp maps TRANSCRIBE_* onto GGML_* itself, so set only these.
+set(TRANSCRIBE_VULKAN OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_CUDA OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_HIP OFF CACHE BOOL "" FORCE)
 
-# These have to be set before whisper.cpp is added, so ggml sees them.
 if(_gpu_backend STREQUAL "vulkan")
-    set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+    set(TRANSCRIBE_VULKAN ON CACHE BOOL "" FORCE)
 elseif(_gpu_backend STREQUAL "cuda")
-    set(GGML_CUDA ON CACHE BOOL "" FORCE)
+    set(TRANSCRIBE_CUDA ON CACHE BOOL "" FORCE)
 elseif(_gpu_backend STREQUAL "hip")
-    set(GGML_HIP ON CACHE BOOL "" FORCE)
+    set(TRANSCRIBE_HIP ON CACHE BOOL "" FORCE)
 elseif(NOT _gpu_backend STREQUAL "none")
     message(FATAL_ERROR
         "Unknown GPU_BACKEND '${GPU_BACKEND}' (expected none, vulkan, cuda or hip)")
 endif()
 
-if(_gpu_backend STREQUAL "none" AND APPLE)
-    # ggml enables GGML_METAL by default on Apple platforms
+if(_gpu_backend STREQUAL "none" AND APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     message(STATUS "GPU backend: Metal")
 elseif(_gpu_backend STREQUAL "none")
     message(STATUS "GPU backend: none (CPU inference only)")
@@ -65,6 +65,7 @@ set(SOURCES
     src/core/AudioExtractor.cpp
     src/core/FfmpegLocator.cpp
     src/core/TranscriptionEngine.cpp
+    src/core/CueBuilder.cpp
     src/core/TranslationEngine.cpp
     src/core/SubtitleWriter.cpp
     src/core/VideoEmbedder.cpp
@@ -93,6 +94,8 @@ set(HEADERS
     src/core/AudioExtractor.h
     src/core/FfmpegLocator.h
     src/core/TranscriptionEngine.h
+    src/core/TranscriptSegment.h
+    src/core/CueBuilder.h
     src/core/TranslationEngine.h
     src/core/SubtitleWriter.h
     src/core/VideoEmbedder.h
@@ -118,22 +121,22 @@ set(HEADERS
     src/ui/widgets/ModelDownloadDialog.h
 )
 
-if(USE_BUNDLED_WHISPER)
-    set(WHISPER_BUILD_TESTS OFF CACHE BOOL "Disable whisper tests" FORCE)
-    set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "Disable whisper examples" FORCE)
-    set(WHISPER_BUILD_SERVER OFF CACHE BOOL "Disable whisper server" FORCE)
-    
-    add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/whisper.cpp)
-    set(WHISPER_AVAILABLE TRUE)
-else()
-    find_library(WHISPER_LIB whisper)
-    if(WHISPER_LIB)
-        set(WHISPER_AVAILABLE TRUE)
-    else()
-        set(WHISPER_AVAILABLE FALSE)
-        message(WARNING "whisper.cpp not found - transcription will be disabled")
-    endif()
+# transcribe.cpp (and the ggml copy inside it) is fetched at a pinned commit
+# into third_party/transcribe.cpp; see the Makefile and release.yml.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/transcribe.cpp/CMakeLists.txt")
+    message(FATAL_ERROR
+        "third_party/transcribe.cpp is missing. Run 'make transcribe' "
+        "(macOS) or fetch the pinned commit as README.md describes.")
 endif()
+set(TRANSCRIBE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(TRANSCRIBE_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/transcribe.cpp EXCLUDE_FROM_ALL)
+# transcribe.cpp v0.6.0 sets its public include path with CMAKE_SOURCE_DIR,
+# which is this project's root when it is a subdirectory. Add the real path.
+target_include_directories(transcribe PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/third_party/transcribe.cpp/include>)
 
 qt_add_resources(RESOURCES resources/app.qrc)
 
@@ -146,8 +149,6 @@ endif()
 
 target_include_directories(SubtitleGeneratorAI PRIVATE
     ${CMAKE_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/third_party/whisper.cpp/include
-    ${CMAKE_SOURCE_DIR}/third_party/whisper.cpp/ggml/include
 )
 
 target_link_libraries(SubtitleGeneratorAI PRIVATE
@@ -157,14 +158,7 @@ target_link_libraries(SubtitleGeneratorAI PRIVATE
     Qt6::Network
 )
 
-if(WHISPER_AVAILABLE)
-    if(USE_BUNDLED_WHISPER)
-        target_link_libraries(SubtitleGeneratorAI PRIVATE whisper)
-    else()
-        target_link_libraries(SubtitleGeneratorAI PRIVATE ${WHISPER_LIB})
-    endif()
-    target_compile_definitions(SubtitleGeneratorAI PRIVATE WHISPER_AVAILABLE)
-endif()
+target_link_libraries(SubtitleGeneratorAI PRIVATE transcribe)
 
 if(WIN32)
     target_link_libraries(SubtitleGeneratorAI PRIVATE
@@ -196,3 +190,17 @@ set_target_properties(SubtitleGeneratorAI PROPERTIES
 install(TARGETS SubtitleGeneratorAI RUNTIME DESTINATION .)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/bin/" DESTINATION bin)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/models/" DESTINATION models)
+
+if(SGA_BUILD_TESTS)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    enable_testing()
+    add_executable(tst_cuebuilder
+        tests/tst_cuebuilder.cpp
+        src/core/CueBuilder.cpp
+    )
+    target_include_directories(tst_cuebuilder PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(tst_cuebuilder PRIVATE Qt6::Core Qt6::Test)
+    set_target_properties(tst_cuebuilder PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+    add_test(NAME tst_cuebuilder COMMAND tst_cuebuilder)
+endif()

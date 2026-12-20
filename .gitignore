@@ -4,7 +4,7 @@
 /installer_output/
 /models/
 /.cache/
-/third_party/whisper.cpp/build/
+/third_party/transcribe.cpp/build/
 *.zip
 *.bin
 *.gguf

@@ -1,8 +1,9 @@
 # macOS build helper for SubtitleGeneratorAI.
 #
 #     make deps      # brew install cmake ninja qt ffmpeg
-#     make           # fetch whisper.cpp, configure and build
+#     make           # fetch transcribe.cpp, configure and build
 #     make run
+#     make test      # build and run the unit tests
 #
 # Builds natively for the machine's CPU even when invoked from a Rosetta
 # terminal, so Apple Silicon gets an arm64 binary with Metal acceleration.
@@ -29,10 +30,11 @@ BUILD_DIR  ?= build
 BUILD_TYPE ?= Release
 JOBS       ?= $(shell sysctl -n hw.ncpu)
 
-WHISPER_DIR    := third_party/whisper.cpp
-WHISPER_REPO   := https://github.com/ggml-org/whisper.cpp.git
-# Must match the gitlink recorded in the repo (git ls-tree HEAD third_party/)
-WHISPER_COMMIT := 642b5d3260e020c2fc6f34a9569d10ddd7672963
+TRANSCRIBE_DIR    := third_party/transcribe.cpp
+TRANSCRIBE_REPO   := https://github.com/handy-computer/transcribe.cpp.git
+# transcribe.cpp v0.6.0. Must match the gitlink recorded in the repo
+# (git ls-tree HEAD third_party/)
+TRANSCRIBE_COMMIT := fcdf11ce393741db1bf7a84c9d3b6d74c6684866
 
 BREW_PREFIX := $(shell $(BREW) --prefix 2>/dev/null)
 QT_PREFIX   := $(shell $(BREW) --prefix qt 2>/dev/null)
@@ -45,20 +47,21 @@ CMAKE := $(RUN) $(BREW_PREFIX)/bin/cmake
 
 APP := $(BUILD_DIR)/bin/SubtitleGeneratorAI
 
-.PHONY: all help deps whisper configure build run doctor clean distclean
+.PHONY: all help deps transcribe configure build test run doctor clean distclean
 
 all: build
 
 help:
 	@echo "Targets:"
 	@echo "  deps       Install cmake, ninja, qt and ffmpeg via Homebrew ($(BREW))"
-	@echo "  whisper    Fetch whisper.cpp @ $(WHISPER_COMMIT) into $(WHISPER_DIR)"
+	@echo "  transcribe Fetch transcribe.cpp @ $(TRANSCRIBE_COMMIT) into $(TRANSCRIBE_DIR)"
 	@echo "  configure  Run CMake ($(BUILD_TYPE), $(ARCH)) into $(BUILD_DIR)/"
 	@echo "  build      Build the app (default target)"
+	@echo "  test       Build and run the unit tests"
 	@echo "  run        Build and launch the app"
 	@echo "  doctor     Show the detected toolchain"
 	@echo "  clean      Remove $(BUILD_DIR)/"
-	@echo "  distclean  Also remove the fetched whisper.cpp sources"
+	@echo "  distclean  Also remove the fetched transcribe.cpp sources"
 	@echo "Variables: ARCH=$(ARCH) BUILD_TYPE=$(BUILD_TYPE) BUILD_DIR=$(BUILD_DIR) JOBS=$(JOBS)"
 
 deps:
@@ -66,20 +69,20 @@ deps:
 	  "Install it from https://brew.sh (natively, not under Rosetta)."; exit 1; }
 	arch -$(ARCH) $(BREW) install cmake ninja qt ffmpeg
 
-whisper: $(WHISPER_DIR)/CMakeLists.txt
+transcribe: $(TRANSCRIBE_DIR)/CMakeLists.txt
 
-# The repo records whisper.cpp as a gitlink without a .gitmodules entry, so
+# The repo records transcribe.cpp as a gitlink without a .gitmodules entry, so
 # `git submodule update` can't fetch it; pull the pinned commit directly.
-$(WHISPER_DIR)/CMakeLists.txt:
-	rm -rf $(WHISPER_DIR)
-	git init -q $(WHISPER_DIR)
-	git -C $(WHISPER_DIR) remote add origin $(WHISPER_REPO)
-	git -C $(WHISPER_DIR) fetch --depth 1 origin $(WHISPER_COMMIT)
-	git -C $(WHISPER_DIR) checkout -q FETCH_HEAD
+$(TRANSCRIBE_DIR)/CMakeLists.txt:
+	rm -rf $(TRANSCRIBE_DIR)
+	git init -q $(TRANSCRIBE_DIR)
+	git -C $(TRANSCRIBE_DIR) remote add origin $(TRANSCRIBE_REPO)
+	git -C $(TRANSCRIBE_DIR) fetch --depth 1 origin $(TRANSCRIBE_COMMIT)
+	git -C $(TRANSCRIBE_DIR) checkout -q FETCH_HEAD
 
 configure: $(BUILD_DIR)/build.ninja
 
-$(BUILD_DIR)/build.ninja: CMakeLists.txt $(WHISPER_DIR)/CMakeLists.txt
+$(BUILD_DIR)/build.ninja: CMakeLists.txt $(TRANSCRIBE_DIR)/CMakeLists.txt
 	@test -n "$(QT_PREFIX)" -a -d "$(QT_PREFIX)" || { echo "Qt 6 not found; run 'make deps'."; exit 1; }
 	$(CMAKE) -S . -B $(BUILD_DIR) -G Ninja \
 	  -DCMAKE_BUILD_TYPE=$(BUILD_TYPE) \
@@ -92,6 +95,10 @@ build: configure
 	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS)
 	@echo "Built $(APP) ($$(lipo -archs $(APP)))"
 
+test: configure
+	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS) --target tst_cuebuilder
+	$(RUN) $(BREW_PREFIX)/bin/ctest --test-dir $(BUILD_DIR) --output-on-failure
+
 run: build
 	$(RUN) ./$(APP)
 
@@ -102,11 +109,11 @@ doctor:
 	@echo "ninja       $$(test -x $(BREW_PREFIX)/bin/ninja && $(BREW_PREFIX)/bin/ninja --version || echo MISSING)"
 	@echo "qt          $$(test -d '$(QT_PREFIX)' && echo $(QT_PREFIX) || echo MISSING)"
 	@echo "ffmpeg      $$(test -x $(BREW_PREFIX)/bin/ffmpeg && echo $(BREW_PREFIX)/bin/ffmpeg || echo MISSING)"
-	@echo "whisper.cpp $$(test -f $(WHISPER_DIR)/CMakeLists.txt && git -C $(WHISPER_DIR) rev-parse --short HEAD || echo 'not fetched')"
+	@echo "transcribe  $$(test -f $(TRANSCRIBE_DIR)/CMakeLists.txt && git -C $(TRANSCRIBE_DIR) rev-parse --short HEAD || echo 'not fetched')"
 
 clean:
 	rm -rf $(BUILD_DIR)
 
 distclean: clean
-	rm -rf $(WHISPER_DIR)
-	mkdir -p $(WHISPER_DIR)
+	rm -rf $(TRANSCRIBE_DIR)
+	mkdir -p $(TRANSCRIBE_DIR)

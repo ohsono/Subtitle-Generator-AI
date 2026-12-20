@@ -18,8 +18,11 @@
 #include <sys/sysctl.h>
 #endif
 
-static const QString HF_BASE =
-    "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+// Pre-built GGUF files for transcribe.cpp: handy-computer/<model>-gguf.
+static QString hfUrl(const QString &model, const QString &file) {
+  return QString("https://huggingface.co/handy-computer/%1-gguf/resolve/main/%2")
+      .arg(model, file);
+}
 
 ModelDownloadDialog::ModelDownloadDialog(const QString &modelsDir,
                                          QWidget *parent)
@@ -56,7 +59,7 @@ ModelDownloadDialog::ModelDownloadDialog(const QString &modelsDir,
 
   {
     auto *topRow = new QHBoxLayout();
-    auto *titleLbl = new QLabel("Whisper Model Manager", this);
+    auto *titleLbl = new QLabel("Model Manager", this);
     titleLbl->setStyleSheet("color:#E0E0E0; font-size:11pt; font-weight:700;");
     topRow->addWidget(titleLbl);
     topRow->addStretch();
@@ -196,40 +199,56 @@ ModelDownloadDialog::ModelDownloadDialog(const QString &modelsDir,
 }
 
 void ModelDownloadDialog::buildCatalog() {
+  // GGUF files for transcribe.cpp, Q8_0 (the same WER as F16 at half the
+  // size). Sizes are the exact file sizes on Hugging Face.
   m_catalog = {
-      {"tiny", "Tiny", "ggml-tiny.bin",
-       "Fastest, basic accuracy. Great for quick testing.", 75 * 1024 * 1024,
-       512, "Fast", true, HF_BASE + "ggml-tiny.bin"},
-      {"tiny.en", "Tiny (English)", "ggml-tiny.en.bin",
+      {"tiny", "Tiny", "whisper-tiny-Q8_0.gguf",
+       "Fastest, basic accuracy. Great for quick testing.", 45981088LL,
+       512, "Fast", true, hfUrl("whisper-tiny", "whisper-tiny-Q8_0.gguf")},
+      {"tiny.en", "Tiny (English)", "whisper-tiny.en-Q8_0.gguf",
        "Fastest, English-only. Best choice for low-RAM machines.",
-       75 * 1024 * 1024, 512, "Fast", false, HF_BASE + "ggml-tiny.en.bin"},
-      {"base", "Base", "ggml-base.bin",
-       "Good balance of speed and accuracy. Multilingual.", 142 * 1024 * 1024,
-       1024, "Fast", true, HF_BASE + "ggml-base.bin"},
-      {"base.en", "Base (English)", "ggml-base.en.bin",
-       "Recommended for English. Fast with decent accuracy.", 142 * 1024 * 1024,
-       1024, "Fast", false, HF_BASE + "ggml-base.en.bin"},
-      {"small", "Small", "ggml-small.bin",
-       "Good accuracy with moderate speed. Multilingual.", 466 * 1024 * 1024,
-       2048, "Balanced", true, HF_BASE + "ggml-small.bin"},
-      {"small.en", "Small (English)", "ggml-small.en.bin",
-       "Recommended for English with good accuracy.", 466 * 1024 * 1024, 2048,
-       "Balanced", false, HF_BASE + "ggml-small.en.bin"},
-      {"medium", "Medium", "ggml-medium.bin",
-       "High accuracy, multilingual. Needs 5+ GB RAM.", 1500 * 1024 * 1024,
-       5120, "Accurate", true, HF_BASE + "ggml-medium.bin"},
-      {"medium.en", "Medium (English)", "ggml-medium.en.bin",
+       45904544LL, 512, "Fast", false,
+       hfUrl("whisper-tiny.en", "whisper-tiny.en-Q8_0.gguf")},
+      {"base", "Base", "whisper-base-Q8_0.gguf",
+       "Good balance of speed and accuracy. Multilingual.", 84962880LL,
+       1024, "Fast", true, hfUrl("whisper-base", "whisper-base-Q8_0.gguf")},
+      {"base.en", "Base (English)", "whisper-base.en-Q8_0.gguf",
+       "Recommended for English. Fast with decent accuracy.", 84886208LL,
+       1024, "Fast", false,
+       hfUrl("whisper-base.en", "whisper-base.en-Q8_0.gguf")},
+      {"small", "Small", "whisper-small-Q8_0.gguf",
+       "Good accuracy with moderate speed. Multilingual.", 269751136LL,
+       2048, "Balanced", true, hfUrl("whisper-small", "whisper-small-Q8_0.gguf")},
+      {"small.en", "Small (English)", "whisper-small.en-Q8_0.gguf",
+       "Recommended for English with good accuracy.", 269674144LL, 2048,
+       "Balanced", false,
+       hfUrl("whisper-small.en", "whisper-small.en-Q8_0.gguf")},
+      {"medium", "Medium", "whisper-medium-Q8_0.gguf",
+       "High accuracy, multilingual. Needs 5+ GB RAM.", 831538144LL,
+       5120, "Accurate", true,
+       hfUrl("whisper-medium", "whisper-medium-Q8_0.gguf")},
+      {"medium.en", "Medium (English)", "whisper-medium.en-Q8_0.gguf",
        "High accuracy English-only. Faster than multilingual medium.",
-       1500 * 1024 * 1024, 5120, "Accurate", false,
-       HF_BASE + "ggml-medium.en.bin"},
-      {"large-v2", "Large v2", "ggml-large-v2.bin",
+       831460928LL, 5120, "Accurate", false,
+       hfUrl("whisper-medium.en", "whisper-medium.en-Q8_0.gguf")},
+      {"large-v2", "Large v2", "whisper-large-v2-Q8_0.gguf",
        "Near-human accuracy. Multilingual. Requires 10+ GB RAM.",
-       2900LL * 1024 * 1024, 10240, "Accurate", true,
-       HF_BASE + "ggml-large-v2.bin"},
-      {"large-v3", "Large v3", "ggml-large-v3.bin",
-       "Best available accuracy. Latest version. Needs 10+ GB RAM.",
-       2900LL * 1024 * 1024, 10240, "Accurate", true,
-       HF_BASE + "ggml-large-v3.bin"},
+       1667964224LL, 10240, "Accurate", true,
+       hfUrl("whisper-large-v2", "whisper-large-v2-Q8_0.gguf")},
+      {"large-v3", "Large v3", "whisper-large-v3-Q8_0.gguf",
+       "Best Whisper accuracy. Latest version. Needs 10+ GB RAM.",
+       1668741440LL, 10240, "Accurate", true,
+       hfUrl("whisper-large-v3", "whisper-large-v3-Q8_0.gguf")},
+      {"cohere-nano", "Cohere Transcribe 2 Nano",
+       "cohere-transcribe-2.0-nano-Q8_0.gguf",
+       "Cohere, 450M. Fast and accurate. 14 languages, word timestamps.",
+       527797280LL, 2048, "Fast", true,
+       hfUrl("cohere-transcribe-2.0-nano", "cohere-transcribe-2.0-nano-Q8_0.gguf")},
+      {"cohere-2.0", "Cohere Transcribe 2", "cohere-transcribe-2.0-Q8_0.gguf",
+       "Cohere, 2B. Best accuracy. 14 languages, word timestamps. Needs 5+ GB "
+       "RAM.",
+       2352361856LL, 5120, "Accurate", true,
+       hfUrl("cohere-transcribe-2.0", "cohere-transcribe-2.0-Q8_0.gguf")},
   };
 }
 

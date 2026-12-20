@@ -17,11 +17,24 @@ if "%1"=="clean" (
     exit /b 0
 )
 
+if not exist "third_party\transcribe.cpp\CMakeLists.txt" (
+    echo [0/3] Fetching transcribe.cpp...
+    for /f "tokens=3" %%c in ('git ls-tree HEAD third_party/transcribe.cpp') do set TC_COMMIT=%%c
+    if exist "third_party\transcribe.cpp" rmdir /s /q "third_party\transcribe.cpp"
+    git init -q third_party\transcribe.cpp
+    git -C third_party\transcribe.cpp remote add origin https://github.com/handy-computer/transcribe.cpp.git
+    git -C third_party\transcribe.cpp fetch -q --depth 1 origin !TC_COMMIT!
+    git -C third_party\transcribe.cpp checkout -q FETCH_HEAD
+    if errorlevel 1 (
+        echo ERROR: Could not fetch transcribe.cpp.
+        exit /b 1
+    )
+)
+
 echo [1/3] Configuring CMake (%CONFIG%)...
 cmake -B "%BUILD_DIR%" -G "MinGW Makefiles" ^
     -DCMAKE_BUILD_TYPE=%CONFIG% ^
-    -DUSE_BUNDLED_WHISPER=OFF ^
-    -DWITH_CUDA=OFF
+    -DGPU_BACKEND=none
 if errorlevel 1 (
     echo.
     echo ERROR: CMake configuration failed.
@@ -59,6 +72,6 @@ echo  Output: %BUILD_DIR%\bin\SubtitleGeneratorAI.exe
 echo.
 echo  NEXT STEPS:
 echo   1. Place ffmpeg.exe and ffprobe.exe in bin\
-echo   2. Place whisper model files (*.bin) in models\
+echo   2. Place GGUF model files (*.gguf) in models\, or use "Get Models"
 echo   3. Run SubtitleGeneratorAI.exe
 echo ============================================

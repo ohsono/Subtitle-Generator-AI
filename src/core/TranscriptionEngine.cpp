@@ -1,163 +1,242 @@
 #include "TranscriptionEngine.h"
+#include "CueBuilder.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
+#include <vector>
 
-#ifdef WHISPER_AVAILABLE
-#include "whisper.h"
-#endif
+#include "transcribe.h"
+
+namespace {
+
+QString statusText(transcribe_status status) {
+  return QString::fromUtf8(transcribe_status_string(status));
+}
+
+bool abortRequested(void *userData) {
+  return static_cast<std::atomic<bool> *>(userData)->load();
+}
+
+} // namespace
 
 TranscriptionEngine::TranscriptionEngine(QObject *parent) : QObject(parent) {}
 
 TranscriptionEngine::~TranscriptionEngine() { unloadModel(); }
 
-bool TranscriptionEngine::isModelLoaded() const { return m_ctx != nullptr; }
+bool TranscriptionEngine::isModelLoaded() const { return m_session != nullptr; }
 
 void TranscriptionEngine::unloadModel() {
-#ifdef WHISPER_AVAILABLE
-  if (m_ctx) {
-    whisper_free(static_cast<whisper_context *>(m_ctx));
-    m_ctx = nullptr;
+  // A session borrows its model, so free the session first.
+  transcribe_session_free(m_session);
+  m_session = nullptr;
+  transcribe_model_free(m_model);
+  m_model = nullptr;
+  m_arch.clear();
+  m_languages.clear();
+  m_autoDetect = false;
+  m_maxTimestampKind = TRANSCRIBE_TIMESTAMPS_NONE;
+}
+
+bool TranscriptionEngine::fail(const QString &userMessage) {
+  m_lastError = userMessage;
+  emit logMessage("ERROR: " + userMessage);
+  return false;
+}
+
+bool TranscriptionEngine::openModel(const QString &modelPath, bool cpuOnly) {
+  unloadModel();
+
+  transcribe_model_load_params lp;
+  transcribe_model_load_params_init(&lp);
+  lp.backend = cpuOnly ? TRANSCRIBE_BACKEND_CPU : TRANSCRIBE_BACKEND_AUTO;
+
+  const QByteArray path = modelPath.toUtf8();
+  transcribe_status st = transcribe_model_load_file(path.constData(), &lp, &m_model);
+  if (st != TRANSCRIBE_OK) {
+    emit logMessage(QString("Model load failed (%1): %2")
+                        .arg(cpuOnly ? "CPU" : "auto", statusText(st)));
+    return false;
   }
-#endif
+
+  transcribe_session_params sp;
+  transcribe_session_params_init(&sp);
+  sp.n_threads = qMax(1, QThread::idealThreadCount() - 1);
+  st = transcribe_session_init(m_model, &sp, &m_session);
+  if (st != TRANSCRIBE_OK) {
+    emit logMessage("Session init failed: " + statusText(st));
+    unloadModel();
+    return false;
+  }
+  transcribe_set_abort_callback(m_session, abortRequested, &m_cancelled);
+
+  m_arch = QString::fromUtf8(transcribe_model_arch_string(m_model));
+  transcribe_capabilities caps;
+  transcribe_capabilities_init(&caps);
+  if (transcribe_model_get_capabilities(m_model, &caps) == TRANSCRIBE_OK) {
+    for (int i = 0; i < caps.n_languages; ++i)
+      m_languages.append(QString::fromUtf8(caps.languages[i]));
+    m_autoDetect = caps.supports_language_detect;
+    m_maxTimestampKind = caps.max_timestamp_kind;
+  }
+  m_cpuOnly = cpuOnly;
+  return true;
 }
 
 bool TranscriptionEngine::loadModel(const QString &modelPath) {
-  unloadModel();
+  m_lastError.clear();
   emit logMessage(
       QString("Loading model: %1").arg(QFileInfo(modelPath).fileName()));
 
-#ifdef WHISPER_AVAILABLE
-  whisper_context_params cparams = whisper_context_default_params();
-  cparams.use_gpu = true;
-  m_ctx = whisper_init_from_file_with_params(
-      modelPath.toLocal8Bit().constData(), cparams);
-  if (!m_ctx) {
-    emit logMessage("Failed to load model - retrying without GPU");
-    cparams.use_gpu = false;
-    m_ctx = whisper_init_from_file_with_params(
-        modelPath.toLocal8Bit().constData(), cparams);
+  static const bool backendsReady = [] {
+    // A no-op in this static build; required before the first load otherwise.
+    return transcribe_init_backends_default() == TRANSCRIBE_OK;
+  }();
+  Q_UNUSED(backendsReady);
+
+  if (QFileInfo(modelPath).suffix().compare("bin", Qt::CaseInsensitive) == 0)
+    return fail(QString("%1 is an old whisper.cpp model file. Download the GGUF "
+                        "version with 'Get Models'.")
+                    .arg(QFileInfo(modelPath).fileName()));
+
+  if (!openModel(modelPath, false)) {
+    emit logMessage("Retrying on the CPU only");
+    if (!openModel(modelPath, true))
+      return fail(QString("Could not load model %1")
+                      .arg(QFileInfo(modelPath).fileName()));
   }
-  if (!m_ctx) {
-    emit logMessage("ERROR: Could not load whisper model");
-    return false;
-  }
-  emit logMessage("Model loaded successfully");
+  m_modelPath = modelPath;
+  emit logMessage(QString("Model loaded: arch=%1, device=%2, languages=%3")
+                      .arg(m_arch, m_cpuOnly ? "CPU" : "auto",
+                           m_languages.isEmpty() ? "any"
+                                                 : m_languages.join(',')));
   return true;
-#else
-  emit logMessage("WARNING: whisper.cpp not compiled in - using stub output");
-  m_ctx = reinterpret_cast<void *>(0x1);
-  return true;
-#endif
 }
 
 bool TranscriptionEngine::transcribe(const QString &wavPath,
                                      QList<TranscriptSegment> &outSegments,
                                      const QString &language, bool fastMode) {
+  Q_UNUSED(fastMode);
   m_cancelled = false;
+  m_lastError.clear();
 
-  if (!m_ctx) {
-    emit logMessage("ERROR: No model loaded");
-    return false;
-  }
+  if (!m_session)
+    return fail("No model loaded");
 
-  emit logMessage(QString("Transcribing: %1 [lang=%2, fast=%3]")
-                      .arg(QFileInfo(wavPath).fileName())
-                      .arg(language)
-                      .arg(fastMode ? "yes" : "no"));
+  const bool autoLang = language.isEmpty() || language == "auto";
+  if (autoLang && !m_autoDetect && !m_languages.isEmpty())
+    return fail(QString("This model cannot detect the language. Select one of: %1")
+                    .arg(m_languages.join(", ")));
+  if (!autoLang && !m_languages.isEmpty() && !m_languages.contains(language))
+    return fail(QString("This model does not support the language '%1'. "
+                        "Supported languages: %2")
+                    .arg(language, m_languages.join(", ")));
 
-#ifdef WHISPER_AVAILABLE
+  emit logMessage(QString("Transcribing: %1 [lang=%2]")
+                      .arg(QFileInfo(wavPath).fileName(), language));
+
   QFile f(wavPath);
-  if (!f.open(QIODevice::ReadOnly)) {
-    emit logMessage("ERROR: Cannot open WAV file");
-    return false;
-  }
-  QByteArray data = f.readAll();
+  if (!f.open(QIODevice::ReadOnly))
+    return fail("Cannot open the WAV file");
+  const QByteArray data = f.readAll();
   f.close();
 
+  // AudioExtractor writes 16 kHz mono s16le WAV with a 44-byte header.
   const int headerSize = 44;
-  if (data.size() <= headerSize) {
-    emit logMessage("ERROR: WAV file too small");
-    return false;
+  if (data.size() <= headerSize)
+    return fail("The WAV file is too small");
+  const int16_t *raw16 =
+      reinterpret_cast<const int16_t *>(data.constData() + headerSize);
+  const int nSamples = (data.size() - headerSize) / int(sizeof(int16_t));
+  std::vector<float> pcm(nSamples);
+  for (int i = 0; i < nSamples; i++)
+    pcm[i] = static_cast<float>(raw16[i]) / 32768.0f;
+
+  // Whisper gives its own segments. Models with word timestamps (Cohere
+  // Transcribe 2) give words, which CueBuilder groups into cues.
+  const bool useWords = m_arch != "whisper" &&
+                        m_maxTimestampKind >= TRANSCRIBE_TIMESTAMPS_WORD;
+
+  transcribe_run_params rp;
+  transcribe_run_params_init(&rp);
+  rp.task = TRANSCRIBE_TASK_TRANSCRIBE;
+  rp.timestamps = useWords ? TRANSCRIBE_TIMESTAMPS_WORD
+                           : TRANSCRIBE_TIMESTAMPS_SEGMENT;
+  const QByteArray langBytes = language.toUtf8();
+  rp.language = autoLang ? nullptr : langBytes.constData();
+
+  transcribe_status st = transcribe_run(m_session, pcm.data(), nSamples, &rp);
+  if (st == TRANSCRIBE_ERR_BACKEND && !m_cpuOnly) {
+    // The header documents this status as recoverable on the CPU.
+    emit logMessage("GPU run failed (" + statusText(st) +
+                    ") - reloading the model on the CPU");
+    if (!openModel(m_modelPath, true))
+      return fail("Could not reload the model on the CPU");
+    st = transcribe_run(m_session, pcm.data(), nSamples, &rp);
   }
 
-  // The rest of this is not needed since we read int16_t below
-
-  const int16_t *raw16 = reinterpret_cast<const int16_t *>(data.constData() + headerSize);
-  int nSamples16 = (data.size() - headerSize) / sizeof(int16_t);
-
-  std::vector<float> pcmf32(nSamples16);
-  for (int i = 0; i < nSamples16; i++)
-    pcmf32[i] = static_cast<float>(raw16[i]) / 32768.0f;
-
-  whisper_full_params wparams = whisper_full_default_params(
-      fastMode ? WHISPER_SAMPLING_GREEDY : WHISPER_SAMPLING_BEAM_SEARCH);
-
-  wparams.print_progress = false;
-  wparams.print_realtime = false;
-  wparams.print_special = false;
-  wparams.translate = false;
-  // Must outlive whisper_full(), which reads wparams.language
-  const QByteArray languageBytes = language.toLocal8Bit();
-  wparams.language = (language == "auto" || language.isEmpty())
-                         ? nullptr
-                         : languageBytes.constData();
-  wparams.n_threads = qMax(1, QThread::idealThreadCount() - 1);
-  wparams.beam_search.beam_size = fastMode ? 1 : 5;
-  // Report progress while whisper_full() runs; it invokes the callback on
-  // this thread, so emitting directly is safe.
-  wparams.progress_callback = [](whisper_context *, whisper_state *,
-                                 int percent, void *userData) {
-    emit static_cast<TranscriptionEngine *>(userData)->progress(percent);
-  };
-  wparams.progress_callback_user_data = this;
-
-  whisper_context *ctx = static_cast<whisper_context *>(m_ctx);
-  if (whisper_full(ctx, wparams, pcmf32.data(), pcmf32.size()) != 0) {
-    emit logMessage("ERROR: whisper_full failed");
-    return false;
+  if (st == TRANSCRIBE_ERR_ABORTED || m_cancelled)
+    return fail("Cancelled");
+  if (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED) {
+    emit logMessage("WARNING: the model stopped early in a part of the audio "
+                    "(output truncated). Some words can be missing.");
+  } else if (st != TRANSCRIBE_OK) {
+    return fail("Transcription failed: " + statusText(st));
   }
 
-  int nSeg = whisper_full_n_segments(ctx);
-  for (int i = 0; i < nSeg; i++) {
-    if (m_cancelled)
-      return false;
-    TranscriptSegment seg;
-    seg.index = i + 1;
-    seg.startMs = whisper_full_get_segment_t0(ctx, i) * 10;
-    seg.endMs = whisper_full_get_segment_t1(ctx, i) * 10;
-    seg.text =
-        QString::fromUtf8(whisper_full_get_segment_text(ctx, i)).trimmed();
-    outSegments.append(seg);
+  const QString detected =
+      QString::fromUtf8(transcribe_detected_language(m_session));
+  if (!detected.isEmpty())
+    emit logMessage("Detected language: " + detected);
+
+  if (useWords) {
+    QList<TimedWord> words;
+    const int nWords = transcribe_n_words(m_session);
+    for (int i = 0; i < nWords; ++i) {
+      transcribe_word tw;
+      transcribe_word_init(&tw);
+      if (transcribe_get_word(m_session, i, &tw) != TRANSCRIBE_OK || !tw.text)
+        continue;
+      words.append({tw.t0_ms, tw.t1_ms, QString::fromUtf8(tw.text)});
+    }
+    // With an explicit zh or ja hint, Cohere gives one token per word.
+    CueLimits limits;
+    limits.noSpaces = language == "zh" || language == "ja";
+    outSegments = buildCues(words, limits);
+  } else {
+    const int nSeg = transcribe_n_segments(m_session);
+    for (int i = 0; i < nSeg; ++i) {
+      transcribe_segment ts;
+      transcribe_segment_init(&ts);
+      if (transcribe_get_segment(m_session, i, &ts) != TRANSCRIBE_OK || !ts.text)
+        continue;
+      TranscriptSegment seg;
+      seg.index = outSegments.size() + 1;
+      seg.startMs = ts.t0_ms;
+      seg.endMs = ts.t1_ms;
+      seg.text = QString::fromUtf8(ts.text).trimmed();
+      if (!seg.text.isEmpty())
+        outSegments.append(seg);
+    }
+  }
+
+  for (const TranscriptSegment &seg : std::as_const(outSegments))
     emit segmentReady(seg);
-  }
-
   emit progress(100);
   emit logMessage(
       QString("Transcription complete: %1 segments").arg(outSegments.size()));
   return true;
-#else
-  TranscriptSegment stub;
-  stub.index = 1;
-  stub.startMs = 0;
-  stub.endMs = 3000;
-  stub.text = "[whisper.cpp not available - stub output]";
-  outSegments.append(stub);
-  emit progress(100);
-  emit logMessage("Stub transcription complete (no whisper.cpp)");
-  return true;
-#endif
 }
 
 void TranscriptionEngine::cancel() { m_cancelled = true; }
 
 QStringList TranscriptionEngine::discoverModels(const QString &modelsDir) {
   QStringList models;
-  QDirIterator it(modelsDir, {"*.bin", "*.gguf"}, QDir::Files);
+  QDirIterator it(modelsDir, {"*.gguf"}, QDir::Files);
   while (it.hasNext())
     models.append(it.next());
   return models;
@@ -190,8 +269,20 @@ QStringList TranscriptionEngine::discoverModels() {
   return models;
 }
 
+QStringList TranscriptionEngine::discoverLegacyModels() {
+  QStringList models;
+  for (const QString &dir : {userModelsDir(), bundledModelsDir()}) {
+    QDirIterator it(dir, {"*.bin"}, QDir::Files);
+    while (it.hasNext())
+      models.append(it.next());
+  }
+  return models;
+}
+
 QString TranscriptionEngine::modelTier(const QString &modelPath) {
   QString name = QFileInfo(modelPath).baseName().toLower();
+  if (name.contains("cohere"))
+    return name.contains("nano") ? "Fast" : "Accurate";
   if (name.contains("tiny"))
     return "Fast";
   if (name.contains("base"))

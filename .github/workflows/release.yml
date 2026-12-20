@@ -44,18 +44,18 @@ jobs:
           [[ "$GITHUB_REF_TYPE" == tag ]] || V="0.0.0-dev"
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
-      # third_party/whisper.cpp is a gitlink with no .gitmodules entry, so
+      # third_party/transcribe.cpp is a gitlink with no .gitmodules entry, so
       # `submodules: true` can't fetch it. Pull the exact pinned commit instead.
-      - name: Fetch pinned whisper.cpp
+      - name: Fetch pinned transcribe.cpp
         shell: bash
         run: |
-          COMMIT=$(git ls-tree HEAD third_party/whisper.cpp | awk '{print $3}')
-          echo "whisper.cpp @ $COMMIT"
-          rm -rf third_party/whisper.cpp
-          git init -q third_party/whisper.cpp
-          git -C third_party/whisper.cpp remote add origin https://github.com/ggml-org/whisper.cpp.git
-          git -C third_party/whisper.cpp fetch -q --depth 1 origin "$COMMIT"
-          git -C third_party/whisper.cpp checkout -q FETCH_HEAD
+          COMMIT=$(git ls-tree HEAD third_party/transcribe.cpp | awk '{print $3}')
+          echo "transcribe.cpp @ $COMMIT"
+          rm -rf third_party/transcribe.cpp
+          git init -q third_party/transcribe.cpp
+          git -C third_party/transcribe.cpp remote add origin https://github.com/handy-computer/transcribe.cpp.git
+          git -C third_party/transcribe.cpp fetch -q --depth 1 origin "$COMMIT"
+          git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
 
       # ---------------------------------------------------------------- Linux
       - name: Install Qt (Linux/macOS)
