@@ -18,15 +18,19 @@ QString statusText(transcribe_status status) {
   return QString::fromUtf8(transcribe_status_string(status));
 }
 
-bool abortRequested(void *userData) {
-  return static_cast<std::atomic<bool> *>(userData)->load();
-}
-
 } // namespace
 
 TranscriptionEngine::TranscriptionEngine(QObject *parent) : QObject(parent) {}
 
 TranscriptionEngine::~TranscriptionEngine() { unloadModel(); }
+
+bool TranscriptionEngine::cancelRequested() const {
+  return m_cancelled.load() || (m_externalCancel && m_externalCancel->load());
+}
+
+bool TranscriptionEngine::abortCallback(void *engine) {
+  return static_cast<const TranscriptionEngine *>(engine)->cancelRequested();
+}
 
 bool TranscriptionEngine::isModelLoaded() const { return m_session != nullptr; }
 
@@ -72,7 +76,7 @@ bool TranscriptionEngine::openModel(const QString &modelPath, bool cpuOnly) {
     unloadModel();
     return false;
   }
-  transcribe_set_abort_callback(m_session, abortRequested, &m_cancelled);
+  transcribe_set_abort_callback(m_session, abortCallback, this);
 
   m_arch = QString::fromUtf8(transcribe_model_arch_string(m_model));
   transcribe_capabilities caps;
@@ -179,7 +183,7 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
     st = transcribe_run(m_session, pcm.data(), nSamples, &rp);
   }
 
-  if (st == TRANSCRIBE_ERR_ABORTED || m_cancelled)
+  if (st == TRANSCRIBE_ERR_ABORTED || cancelRequested())
     return fail("Cancelled");
   if (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED) {
     emit logMessage("WARNING: the model stopped early in a part of the audio "

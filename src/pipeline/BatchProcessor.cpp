@@ -13,6 +13,7 @@ void BatchProcessor::start(int parallelCount) {
   m_parallelCount = parallelCount;
   m_pool.setMaxThreadCount(parallelCount);
   m_running = true;
+  m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
   dispatchNext();
 }
 
@@ -26,6 +27,7 @@ void BatchProcessor::resume() {
 
 void BatchProcessor::cancel() {
   m_running = false;
+  m_cancelFlag->store(true); // Stops the jobs that run now.
   m_queue->cancelAll();
   emit processingCancelled();
 }
@@ -52,7 +54,7 @@ void BatchProcessor::dispatchNext() {
     }
 
     m_activeCount.fetchAndAddOrdered(1);
-    ProcessingWorker *worker = new ProcessingWorker(job);
+    ProcessingWorker *worker = new ProcessingWorker(job, m_cancelFlag);
     worker->setAutoDelete(true);
 
     connect(worker, &ProcessingWorker::progress, this,

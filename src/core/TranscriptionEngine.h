@@ -22,6 +22,9 @@ public:
                   const QString &language = "auto", bool fastMode = false);
   // Safe to call from another thread. The run stops at the next check.
   void cancel();
+  // Also stop the run when this flag becomes true. The flag must outlive the
+  // engine. Use it to cancel from a thread that does not own the engine.
+  void setCancelFlag(const std::atomic<bool> *flag) { m_externalCancel = flag; }
   // A message for the user about the last failure, or empty.
   QString lastError() const { return m_lastError; }
 
@@ -47,6 +50,8 @@ signals:
 private:
   bool openModel(const QString &modelPath, bool cpuOnly);
   bool fail(const QString &userMessage);
+  bool cancelRequested() const;
+  static bool abortCallback(void *engine);
 
   transcribe_model *m_model = nullptr;
   transcribe_session *m_session = nullptr;
@@ -57,5 +62,6 @@ private:
   int m_maxTimestampKind = 0;
   bool m_cpuOnly = false;
   std::atomic<bool> m_cancelled{false};
+  const std::atomic<bool> *m_externalCancel = nullptr;
   QString m_lastError;
 };

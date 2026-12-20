@@ -2,12 +2,19 @@
 #include "Job.h"
 #include <QObject>
 #include <QRunnable>
+#include <atomic>
+#include <memory>
 
 
 class ProcessingWorker : public QObject, public QRunnable {
   Q_OBJECT
 public:
-  explicit ProcessingWorker(const Job &job, QObject *parent = nullptr);
+  // cancelFlag is shared with BatchProcessor, which sets it to cancel the
+  // job. A null flag means that the job cannot be cancelled from outside.
+  explicit ProcessingWorker(
+      const Job &job,
+      std::shared_ptr<std::atomic<bool>> cancelFlag = nullptr,
+      QObject *parent = nullptr);
   void run() override;
 
 signals:
@@ -22,6 +29,8 @@ private:
   bool writeSrt(const QStringList &segments);
   bool embedSubtitles();
 
+  bool cancelled() const { return m_cancel->load(); }
+
   Job m_job;
-  bool m_cancelled = false;
+  std::shared_ptr<std::atomic<bool>> m_cancel;
 };

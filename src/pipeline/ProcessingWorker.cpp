@@ -14,8 +14,12 @@
 
 QAtomicInt Job::s_idCounter(1);
 
-ProcessingWorker::ProcessingWorker(const Job &job, QObject *parent)
-    : QObject(parent), QRunnable(), m_job(job) {
+ProcessingWorker::ProcessingWorker(
+    const Job &job, std::shared_ptr<std::atomic<bool>> cancelFlag,
+    QObject *parent)
+    : QObject(parent), QRunnable(), m_job(job),
+      m_cancel(cancelFlag ? std::move(cancelFlag)
+                          : std::make_shared<std::atomic<bool>>(false)) {
   setAutoDelete(false);
 }
 
@@ -42,7 +46,8 @@ void ProcessingWorker::run() {
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))
     return;
-  if (m_cancelled) {
+  if (cancelled()) {
+    QFile::remove(tempWav);
     emit failed(m_job.id, "Cancelled");
     return;
   }
@@ -54,6 +59,7 @@ void ProcessingWorker::run() {
   QList<TranscriptSegment> segments;
   {
     TranscriptionEngine engine;
+    engine.setCancelFlag(m_cancel.get());
     connect(&engine, &TranscriptionEngine::logMessage,
             [](const QString &msg) { LOG_INFO(msg); });
     connect(&engine, &TranscriptionEngine::progress, [this](int p) {
@@ -76,7 +82,8 @@ void ProcessingWorker::run() {
     }
   }
 
-  if (m_cancelled) {
+  if (cancelled()) {
+    QFile::remove(tempWav);
     emit failed(m_job.id, "Cancelled");
     return;
   }

@@ -3,6 +3,8 @@
 #include <QAtomicInt>
 #include <QObject>
 #include <QThreadPool>
+#include <atomic>
+#include <memory>
 
 
 class BatchProcessor : public QObject {
@@ -37,4 +39,8 @@ private:
   QAtomicInt m_activeCount;
   bool m_running = false;
   int m_parallelCount = 1;
+  // Shared with the workers of the current batch. cancel() sets it, and
+  // start() makes a new one, so a new batch does not start as cancelled.
+  std::shared_ptr<std::atomic<bool>> m_cancelFlag =
+      std::make_shared<std::atomic<bool>>(false);
 };
