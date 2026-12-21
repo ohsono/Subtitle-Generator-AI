@@ -1,16 +1,19 @@
 #include "TranscriptionEngine.h"
+#include "AudioPieces.h"
 #include "CueBuilder.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <vector>
 
 #include "transcribe.h"
+#include "transcribe/vad.h"
 
 namespace {
 
@@ -22,7 +25,10 @@ QString statusText(transcribe_status status) {
 
 TranscriptionEngine::TranscriptionEngine(QObject *parent) : QObject(parent) {}
 
-TranscriptionEngine::~TranscriptionEngine() { unloadModel(); }
+TranscriptionEngine::~TranscriptionEngine() {
+  unloadModel();
+  freeVad();
+}
 
 bool TranscriptionEngine::cancelRequested() const {
   return m_cancelled.load() || (m_externalCancel && m_externalCancel->load());
@@ -130,6 +136,7 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
   Q_UNUSED(fastMode);
   m_cancelled = false;
   m_lastError.clear();
+  m_lastWarning.clear();
 
   if (!m_session)
     return fail("No model loaded");
@@ -188,58 +195,38 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
   const QByteArray langBytes = language.toUtf8();
   rp.language = autoLang ? nullptr : langBytes.constData();
 
-  transcribe_status st = transcribe_run(m_session, pcm.data(), nSamples, &rp);
-  if (st == TRANSCRIBE_ERR_BACKEND && !m_cpuOnly) {
-    // The header documents this status as recoverable on the CPU.
-    emit logMessage("GPU run failed (" + statusText(st) +
-                    ") - reloading the model on the CPU");
-    if (!openModel(m_modelPath, true))
-      return fail("Could not reload the model on the CPU");
-    st = transcribe_run(m_session, pcm.data(), nSamples, &rp);
+  Collected out;
+  if (m_arch == "cohere_v2") {
+    // Cohere loops on some audio and loses the words of that piece (see
+    // AudioPieces.h). So the app cuts the audio itself, into pieces of 15 s.
+    if (!transcribePieces(pcm, rp, useWords, out))
+      return false;
+  } else {
+    const auto st = transcribe_status(runOnce(pcm.data(), nSamples, rp));
+    if (st == TRANSCRIBE_ERR_ABORTED || cancelRequested())
+      return fail("Cancelled");
+    if (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED) {
+      emit logMessage("WARNING: the model stopped early in a part of the "
+                      "audio (output truncated). Some words can be missing.");
+    } else if (st != TRANSCRIBE_OK) {
+      return fail("Transcription failed: " + statusText(st));
+    }
+    const QString detected =
+        QString::fromUtf8(transcribe_detected_language(m_session));
+    if (!detected.isEmpty())
+      emit logMessage("Detected language: " + detected);
+    collect(0, useWords, out);
   }
-
-  if (st == TRANSCRIBE_ERR_ABORTED || cancelRequested())
-    return fail("Cancelled");
-  if (st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED) {
-    emit logMessage("WARNING: the model stopped early in a part of the audio "
-                    "(output truncated). Some words can be missing.");
-  } else if (st != TRANSCRIBE_OK) {
-    return fail("Transcription failed: " + statusText(st));
-  }
-
-  const QString detected =
-      QString::fromUtf8(transcribe_detected_language(m_session));
-  if (!detected.isEmpty())
-    emit logMessage("Detected language: " + detected);
 
   if (useWords) {
-    QList<TimedWord> words;
-    const int nWords = transcribe_n_words(m_session);
-    for (int i = 0; i < nWords; ++i) {
-      transcribe_word tw;
-      transcribe_word_init(&tw);
-      if (transcribe_get_word(m_session, i, &tw) != TRANSCRIBE_OK || !tw.text)
-        continue;
-      words.append({tw.t0_ms, tw.t1_ms, QString::fromUtf8(tw.text)});
-    }
     // With an explicit zh or ja hint, Cohere gives one token per word.
     CueLimits limits = m_cueLimits;
     limits.noSpaces = language == "zh" || language == "ja";
-    outSegments = buildCues(words, limits);
+    outSegments = buildCues(out.words, limits);
   } else {
-    const int nSeg = transcribe_n_segments(m_session);
-    for (int i = 0; i < nSeg; ++i) {
-      transcribe_segment ts;
-      transcribe_segment_init(&ts);
-      if (transcribe_get_segment(m_session, i, &ts) != TRANSCRIBE_OK || !ts.text)
-        continue;
-      TranscriptSegment seg;
+    for (TranscriptSegment seg : std::as_const(out.segments)) {
       seg.index = outSegments.size() + 1;
-      seg.startMs = ts.t0_ms;
-      seg.endMs = ts.t1_ms;
-      seg.text = QString::fromUtf8(ts.text).trimmed();
-      if (!seg.text.isEmpty())
-        outSegments.append(seg);
+      outSegments.append(seg);
     }
   }
 
@@ -249,6 +236,239 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
   emit logMessage(
       QString("Transcription complete: %1 segments").arg(outSegments.size()));
   return true;
+}
+
+int TranscriptionEngine::runOnce(const float *pcm, int nSamples,
+                                 const transcribe_run_params &rp) {
+  transcribe_status st = transcribe_run(m_session, pcm, nSamples, &rp);
+  if (st == TRANSCRIBE_ERR_BACKEND && !m_cpuOnly) {
+    // The header documents this status as recoverable on the CPU.
+    emit logMessage("GPU run failed (" + statusText(st) +
+                    ") - reloading the model on the CPU");
+    if (!openModel(m_modelPath, true))
+      return st;
+    st = transcribe_run(m_session, pcm, nSamples, &rp);
+  }
+  return st;
+}
+
+int TranscriptionEngine::collect(qint64 offsetSamples, bool useWords,
+                                 Collected &out) {
+  const qint64 offsetMs = offsetSamples * 1000 / kSampleRate;
+  int added = 0;
+  if (useWords) {
+    const int nWords = transcribe_n_words(m_session);
+    for (int i = 0; i < nWords; ++i) {
+      transcribe_word tw;
+      transcribe_word_init(&tw);
+      if (transcribe_get_word(m_session, i, &tw) != TRANSCRIBE_OK || !tw.text)
+        continue;
+      out.words.append({tw.t0_ms + offsetMs, tw.t1_ms + offsetMs,
+                        QString::fromUtf8(tw.text)});
+      ++added;
+    }
+    return added;
+  }
+  const int nSeg = transcribe_n_segments(m_session);
+  for (int i = 0; i < nSeg; ++i) {
+    transcribe_segment ts;
+    transcribe_segment_init(&ts);
+    if (transcribe_get_segment(m_session, i, &ts) != TRANSCRIBE_OK || !ts.text)
+      continue;
+    TranscriptSegment seg;
+    seg.startMs = ts.t0_ms + offsetMs;
+    seg.endMs = ts.t1_ms + offsetMs;
+    seg.text = QString::fromUtf8(ts.text).trimmed();
+    if (!seg.text.isEmpty()) {
+      out.segments.append(seg);
+      ++added;
+    }
+  }
+  return added;
+}
+
+// Runs one part of the audio. Returns false on an error or a stop. *looped
+// tells if the model looped: the output was truncated, the text repeats, or
+// (with word timestamps) the text has no words because the alignment failed.
+// The result stays in the session; collect() reads it.
+bool TranscriptionEngine::runPart(const std::vector<float> &pcm,
+                                  const AudioSpan &span,
+                                  const transcribe_run_params &rp,
+                                  bool useWords, bool *looped) {
+  const auto st = transcribe_status(
+      runOnce(pcm.data() + span.start, int(span.end - span.start), rp));
+  if (st == TRANSCRIBE_ERR_ABORTED || cancelRequested())
+    return fail("Cancelled");
+  if (st != TRANSCRIBE_OK && st != TRANSCRIBE_ERR_OUTPUT_TRUNCATED)
+    return fail("Transcription failed: " + statusText(st));
+  const QString text = QString::fromUtf8(transcribe_full_text(m_session));
+  *looped = st == TRANSCRIBE_ERR_OUTPUT_TRUNCATED || AudioPieces::isLoop(text) ||
+            (useWords && !text.trimmed().isEmpty() &&
+             transcribe_n_words(m_session) == 0);
+  return true;
+}
+
+bool TranscriptionEngine::transcribePieces(const std::vector<float> &pcm,
+                                           const transcribe_run_params &rp,
+                                           bool useWords, Collected &out) {
+  const QList<AudioSpan> spans =
+      AudioPieces::split(pcm.data(), qint64(pcm.size()), kSampleRate);
+  if (spans.size() > 1)
+    emit logMessage(QString("Long audio: %1 pieces of up to 15 s")
+                        .arg(spans.size()));
+
+  QHash<QString, int> detectedCount;
+  int looped = 0;
+  int lost = 0;
+  for (int i = 0; i < spans.size(); ++i) {
+    const AudioSpan &span = spans[i];
+    bool loop = false;
+    if (!runPart(pcm, span, rp, useWords, &loop))
+      return false;
+    const QString detected =
+        QString::fromUtf8(transcribe_detected_language(m_session));
+    if (!detected.isEmpty())
+      detectedCount[detected]++;
+
+    if (loop || m_alwaysRetryWithVad) {
+      ++looped;
+      const QString when = QString("%1-%2 s")
+                               .arg(span.start / kSampleRate)
+                               .arg(span.end / kSampleRate);
+      emit logMessage(QString("Piece %1 (%2) repeated a token. Doing it again "
+                              "with voice activity detection (VAD).")
+                          .arg(i + 1)
+                          .arg(when));
+      // A short speech part can get the wrong language, so the retry uses the
+      // language of the job, or the language that most pieces had.
+      QByteArray lang = rp.language ? QByteArray(rp.language) : QByteArray();
+      if (lang.isEmpty() && !detectedCount.isEmpty()) {
+        auto best = detectedCount.constBegin();
+        for (auto it = detectedCount.constBegin(); it != detectedCount.constEnd(); ++it)
+          if (it.value() > best.value())
+            best = it;
+        lang = best.key().toUtf8();
+      }
+      bool complete = false;
+      if (!retryWithVad(pcm, span, rp, lang, useWords, out, &complete))
+        return false;
+      if (!complete) {
+        ++lost;
+        emit logMessage(QString("WARNING: piece %1 (%2) still repeated a token "
+                                "after VAD. Some of its words are missing.")
+                            .arg(i + 1)
+                            .arg(when));
+      }
+    } else {
+      collect(span.start, useWords, out);
+    }
+    emit progress((i + 1) * 100 / spans.size());
+  }
+
+  if (!detectedCount.isEmpty())
+    emit logMessage("Detected language: " +
+                    QStringList(detectedCount.keys()).join(", "));
+  if (looped > 0) {
+    m_lastWarning =
+        QString("%1 of %2 parts repeated a token and were done again with "
+                "voice activity detection (VAD)")
+            .arg(looped)
+            .arg(spans.size());
+    if (lost > 0)
+      m_lastWarning += QString(". In %1 parts, words are still missing").arg(lost);
+    emit logMessage("WARNING: " + m_lastWarning);
+  }
+  return true;
+}
+
+bool TranscriptionEngine::retryWithVad(const std::vector<float> &pcm,
+                                       const AudioSpan &span,
+                                       const transcribe_run_params &rp,
+                                       const QByteArray &language,
+                                       bool useWords, Collected &out,
+                                       bool *complete) {
+  *complete = false;
+  if (!ensureVad())
+    return true; // The words of this piece are lost; the job continues.
+
+  transcribe_vad_params vp;
+  transcribe_vad_params_init(&vp);
+  vp.max_speech_ms = 15000;
+  const transcribe_status vst = transcribe_vad_run(
+      m_vadSession, pcm.data() + span.start, int(span.end - span.start), &vp);
+  if (vst != TRANSCRIBE_OK) {
+    emit logMessage("VAD failed: " + statusText(vst));
+    return !cancelRequested() || fail("Cancelled");
+  }
+  transcribe_vad_result vr;
+  transcribe_vad_result_init(&vr);
+  transcribe_vad_get_result(m_vadSession, &vr);
+
+  transcribe_run_params partParams = rp;
+  partParams.language = language.isEmpty() ? nullptr : language.constData();
+  bool allClean = true;
+  for (int i = 0; i < vr.n_segments; ++i) {
+    transcribe_vad_segment seg;
+    transcribe_vad_segment_init(&seg);
+    if (transcribe_vad_get_segment(m_vadSession, i, &seg) != TRANSCRIBE_OK)
+      continue;
+    const AudioSpan part{span.start + seg.start_sample,
+                         span.start + seg.end_sample};
+    if (part.end <= part.start)
+      continue;
+    bool loop = false;
+    if (!runPart(pcm, part, partParams, useWords, &loop))
+      return false;
+    if (loop)
+      allClean = false; // Drop this part: its text is only the loop.
+    else
+      collect(part.start, useWords, out);
+  }
+  *complete = allClean;
+  return true;
+}
+
+bool TranscriptionEngine::ensureVad() {
+  if (m_vadSession)
+    return true;
+  if (m_vadUnavailable)
+    return false;
+  // transcribe.cpp loads a model from a file only, so copy the model from
+  // the resources of the app into a temporary folder.
+  m_vadDir = std::make_unique<QTemporaryDir>();
+  const QString path = m_vadDir->filePath("silero-vad.gguf");
+  if (!m_vadDir->isValid() || !QFile::copy(vadModelResource(), path)) {
+    emit logMessage("ERROR: the VAD model is missing from the app. Repeated "
+                    "pieces keep their missing words.");
+    m_vadUnavailable = true;
+    return false;
+  }
+  transcribe_model_load_params lp;
+  transcribe_model_load_params_init(&lp);
+  lp.backend = TRANSCRIBE_BACKEND_CPU; // Silero is small; the CPU is fast.
+  const QByteArray p = path.toUtf8();
+  transcribe_status st = transcribe_model_load_file(p.constData(), &lp, &m_vadModel);
+  if (st == TRANSCRIBE_OK)
+    st = transcribe_vad_session_init(m_vadModel, nullptr, &m_vadSession);
+  if (st != TRANSCRIBE_OK) {
+    emit logMessage("ERROR: could not load the VAD model: " + statusText(st));
+    freeVad();
+    m_vadUnavailable = true;
+    return false;
+  }
+  transcribe_vad_set_abort_callback(m_vadSession, abortCallback, this);
+  return true;
+}
+
+void TranscriptionEngine::freeVad() {
+  transcribe_vad_session_free(m_vadSession);
+  m_vadSession = nullptr;
+  transcribe_model_free(m_vadModel);
+  m_vadModel = nullptr;
+}
+
+QString TranscriptionEngine::vadModelResource() {
+  return QStringLiteral(":/vad/silero-vad.gguf");
 }
 
 void TranscriptionEngine::cancel() { m_cancelled = true; }

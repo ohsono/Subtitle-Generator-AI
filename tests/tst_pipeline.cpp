@@ -9,6 +9,7 @@
 #include "core/FfmpegLocator.h"
 #include "core/MediaProbe.h"
 #include "core/SubtitleLayout.h"
+#include "core/TranscriptionEngine.h"
 #include "pipeline/BatchProcessor.h"
 #include "pipeline/JobQueue.h"
 #include <QFile>
@@ -123,6 +124,7 @@ private slots:
   void init();
   void whisperTinyTranscribes();
   void nanoTranscribesWithCueRules();
+  void nanoRetriesWithVad();
   void stopRunningJob();
   void stopQueuedJob();
   void stopAllThenNewBatchRuns();
@@ -229,6 +231,51 @@ void TstPipeline::nanoTranscribesWithCueRules() {
   QCOMPARE(r.result.value(jobs[0].id), QString("finished"));
   // Cohere gives words, and CueBuilder makes the cues.
   checkSrt(jobs[0].outputSrtPath, true);
+}
+
+void TstPipeline::nanoRetriesWithVad() {
+  // Cohere loops only on some audio, so the test forces the retry for each
+  // piece. The words must stay, in order, and the warning must count them.
+  const QString m = model(kNano);
+  if (m.isEmpty())
+    QSKIP("cohere-transcribe-2.0-nano model is missing");
+  QVERIFY(QFile::exists(TranscriptionEngine::vadModelResource()));
+  const QString wav = m_out.path() + "/vad.wav";
+  QProcess p;
+  p.start(FfmpegLocator::ffmpegPath(),
+          {"-hide_banner", "-y", "-i", m_audio, "-ac", "1", "-ar", "16000",
+           "-c:a", "pcm_s16le", wav});
+  QVERIFY(p.waitForFinished(60000) && p.exitCode() == 0);
+
+  TranscriptionEngine engine;
+  engine.setAlwaysRetryWithVad(true);
+  QStringList log;
+  connect(&engine, &TranscriptionEngine::logMessage,
+          [&log](const QString &msg) { log << msg; });
+  QVERIFY(engine.loadModel(m));
+  QList<TranscriptSegment> segments;
+  QVERIFY2(engine.transcribe(wav, segments, "en"), qPrintable(engine.lastError()));
+  QVERIFY(!segments.isEmpty());
+
+  const QString warning = engine.lastWarning();
+  static const QRegularExpression counts("^(\\d+) of (\\d+) parts repeated");
+  const QRegularExpressionMatch match = counts.match(warning);
+  QVERIFY2(match.hasMatch(), qPrintable(warning));
+  QCOMPARE(match.captured(1), match.captured(2)); // Each piece was retried.
+  QVERIFY2(!log.filter("VAD model is missing").size(), qPrintable(log.join('\n')));
+
+  QList<Cue> cues;
+  qint64 lastStart = -1;
+  for (const TranscriptSegment &s : segments) {
+    QVERIFY(s.startMs < s.endMs);
+    QVERIFY2(s.startMs >= lastStart, "cue times are not in order");
+    lastStart = s.startMs;
+    Cue c;
+    c.lines = {s.text};
+    cues << c;
+  }
+  const int hits = keywordHits(cues);
+  QVERIFY2(hits * 2 >= kKeywords.size(), qPrintable(allText(cues)));
 }
 
 void TstPipeline::stopRunningJob() {

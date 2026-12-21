@@ -100,7 +100,8 @@ void ProcessingWorker::run() {
   }
 
   // transcribe.cpp reports no progress during a run, so the stage text tells
-  // the user that the job is busy until the run ends.
+  // the user that the job is busy. Cohere runs one piece of 15 s at a time
+  // (see TranscriptionEngine), so its progress moves after each piece.
   emit progress(m_job.id, 5, "Transcribing (busy)");
   QStringList srtLines;
   QList<TranscriptSegment> segments;

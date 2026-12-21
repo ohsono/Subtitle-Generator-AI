@@ -1,13 +1,19 @@
 #pragma once
+#include "AudioPieces.h"
 #include "CueBuilder.h"
 #include "TranscriptSegment.h"
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <atomic>
+#include <memory>
+#include <vector>
 
 struct transcribe_model;
 struct transcribe_session;
+struct transcribe_run_params;
+struct transcribe_vad_session;
 
 // Speech-to-text with transcribe.cpp. It loads GGUF models: Whisper and
 // Cohere Transcribe 2 (cohere-transcribe-2.0 and cohere-transcribe-2.0-nano).
@@ -34,6 +40,13 @@ public:
   void setCueLimits(const CueLimits &limits) { m_cueLimits = limits; }
   // A message for the user about the last failure, or empty.
   QString lastError() const { return m_lastError; }
+  // After a run that succeeded: a message for the user when some parts of
+  // the audio repeated a token (Cohere), or empty.
+  QString lastWarning() const { return m_lastWarning; }
+  // For tests: do each Cohere piece again with VAD, as if it looped.
+  void setAlwaysRetryWithVad(bool on) { m_alwaysRetryWithVad = on; }
+  // The Silero VAD model in the resources of the app (see CMakeLists.txt).
+  static QString vadModelResource();
 
   // Per-user, writable model folder outside the build/install tree, so
   // rebuilding or `make clean` never deletes downloaded models.
@@ -55,7 +68,27 @@ signals:
   void logMessage(const QString &msg);
 
 private:
+  static constexpr int kSampleRate = 16000;
+  struct Collected {
+    QList<TimedWord> words;            // With word timestamps.
+    QList<TranscriptSegment> segments; // Without word timestamps.
+  };
+
   bool openModel(const QString &modelPath, bool cpuOnly);
+  // Returns a transcribe_status. The type stays out of this header, because
+  // TranslationEngine.h includes it and its test does not link transcribe.
+  int runOnce(const float *pcm, int nSamples, const transcribe_run_params &rp);
+  int collect(qint64 offsetSamples, bool useWords, Collected &out);
+  bool runPart(const std::vector<float> &pcm, const AudioSpan &span,
+               const transcribe_run_params &rp, bool useWords, bool *looped);
+  bool transcribePieces(const std::vector<float> &pcm,
+                        const transcribe_run_params &rp, bool useWords,
+                        Collected &out);
+  bool retryWithVad(const std::vector<float> &pcm, const AudioSpan &span,
+                    const transcribe_run_params &rp, const QByteArray &language,
+                    bool useWords, Collected &out, bool *complete);
+  bool ensureVad();
+  void freeVad();
   bool fail(const QString &userMessage);
   bool cancelRequested() const;
   static bool abortCallback(void *engine);
@@ -72,5 +105,11 @@ private:
   std::atomic<bool> m_cancelled{false};
   const std::atomic<bool> *m_externalCancel = nullptr;
   QString m_lastError;
+  QString m_lastWarning;
   CueLimits m_cueLimits;
+  bool m_alwaysRetryWithVad = false;
+  transcribe_model *m_vadModel = nullptr;
+  transcribe_vad_session *m_vadSession = nullptr;
+  bool m_vadUnavailable = false;
+  std::unique_ptr<QTemporaryDir> m_vadDir;
 };

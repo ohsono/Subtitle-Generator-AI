@@ -65,6 +65,7 @@ set(SOURCES
     src/core/AudioExtractor.cpp
     src/core/FfmpegLocator.cpp
     src/core/TranscriptionEngine.cpp
+    src/core/AudioPieces.cpp
     src/core/CueBuilder.cpp
     src/core/MediaProbe.cpp
     src/core/SubtitleLayout.cpp
@@ -97,6 +98,7 @@ set(HEADERS
     src/core/FfmpegLocator.h
     src/core/TranscriptionEngine.h
     src/core/TranscriptSegment.h
+    src/core/AudioPieces.h
     src/core/CueBuilder.h
     src/core/MediaProbe.h
     src/core/SubtitleLayout.h
@@ -145,6 +147,49 @@ target_include_directories(transcribe PUBLIC
 
 qt_add_resources(RESOURCES resources/app.qrc)
 
+# Silero VAD v6.2 (MIT license, 1.2 MB). When Cohere repeats a token in a
+# piece of audio, the app finds the speech in that piece with this model and
+# transcribes it again (see src/core/TranscriptionEngine.cpp). The model goes
+# into the executable as a Qt resource. Without network access, download the
+# file once and give its path in SGA_VAD_MODEL.
+set(SGA_VAD_URL
+    "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf")
+set(SGA_VAD_SHA256
+    "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6")
+set(SGA_VAD_MODEL "" CACHE FILEPATH
+    "Local silero-vad-v6.2-F32.gguf (empty: download it)")
+if(SGA_VAD_MODEL)
+    set(_vad_model "${SGA_VAD_MODEL}")
+else()
+    set(_vad_model "${CMAKE_BINARY_DIR}/vad/silero-vad-v6.2-F32.gguf")
+    if(NOT EXISTS "${_vad_model}")
+        message(STATUS "Downloading the Silero VAD model")
+        file(DOWNLOAD "${SGA_VAD_URL}" "${_vad_model}"
+             EXPECTED_HASH SHA256=${SGA_VAD_SHA256} TLS_VERIFY ON
+             STATUS _vad_status)
+        list(GET _vad_status 0 _vad_code)
+        if(NOT _vad_code EQUAL 0)
+            file(REMOVE "${_vad_model}")
+            message(FATAL_ERROR "Could not download the Silero VAD model "
+                "(${_vad_status}). Download ${SGA_VAD_URL} and give its "
+                "path with -DSGA_VAD_MODEL=<file>.")
+        endif()
+    endif()
+endif()
+file(SHA256 "${_vad_model}" _vad_hash)
+if(NOT _vad_hash STREQUAL SGA_VAD_SHA256)
+    message(FATAL_ERROR "${_vad_model} is not silero-vad-v6.2-F32.gguf "
+        "(SHA-256 ${_vad_hash}, expected ${SGA_VAD_SHA256}).")
+endif()
+set_source_files_properties("${_vad_model}" PROPERTIES
+    QT_RESOURCE_ALIAS "silero-vad.gguf")
+
+# Puts the VAD model into <target> as :/vad/silero-vad.gguf.
+function(sga_add_vad_model target)
+    qt_add_resources(${target} "vad_model" PREFIX "/vad"
+        FILES "${_vad_model}")
+endfunction()
+
 if(WIN32)
     set(APP_SOURCES ${SOURCES} ${HEADERS} ${RESOURCES} resources/app.rc)
     add_executable(SubtitleGeneratorAI WIN32 ${APP_SOURCES})
@@ -187,6 +232,8 @@ else()
     target_compile_options(SubtitleGeneratorAI PRIVATE -Wall -O2)
 endif()
 
+sga_add_vad_model(SubtitleGeneratorAI)
+
 set_target_properties(SubtitleGeneratorAI PROPERTIES
     OUTPUT_NAME "SubtitleGeneratorAI"
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
@@ -218,6 +265,8 @@ if(SGA_BUILD_TESTS)
 
     sga_add_test(tst_cuebuilder LABEL unit
         SOURCES src/core/CueBuilder.cpp)
+    sga_add_test(tst_audiopieces LABEL unit
+        SOURCES src/core/AudioPieces.cpp src/core/AudioPieces.h)
     sga_add_test(tst_layout LABEL unit
         SOURCES src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
                 src/core/CueBuilder.cpp
@@ -238,6 +287,7 @@ if(SGA_BUILD_TESTS)
                 src/ui/widgets/ModelDownloadDialog.h
                 src/core/TranscriptionEngine.cpp
                 src/core/TranscriptionEngine.h
+                src/core/AudioPieces.cpp src/core/AudioPieces.h
                 src/core/CueBuilder.cpp
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
                 src/logging/Logger.cpp src/logging/Logger.h
@@ -262,6 +312,7 @@ if(SGA_BUILD_TESTS)
                 src/core/FfmpegLocator.cpp
                 src/core/TranscriptionEngine.cpp
                 src/core/TranscriptionEngine.h
+                src/core/AudioPieces.cpp src/core/AudioPieces.h
                 src/core/CueBuilder.cpp
                 src/core/MediaProbe.cpp src/core/MediaProbe.h
                 src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
@@ -272,6 +323,7 @@ if(SGA_BUILD_TESTS)
                 tests/FakeTranslateServer.h
         LIBS Qt6::Gui Qt6::Network transcribe)
     # Qt font metrics need a QGuiApplication; offscreen needs no screen.
+    sga_add_vad_model(tst_pipeline)
     set_tests_properties(tst_pipeline PROPERTIES TIMEOUT 1800
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
