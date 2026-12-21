@@ -51,6 +51,9 @@ QStringList candidateDirectories() {
 #elif defined(Q_OS_MACOS)
   // Native Apple Silicon Homebrew first: /usr/local is the Intel (Rosetta)
   // prefix and may hold a stale x86_64 ffmpeg with missing dylibs.
+  // Homebrew 'ffmpeg-full' first: it has libass, which hard subtitles need.
+  // It is keg-only, so it is not on PATH.
+  dirs << "/opt/homebrew/opt/ffmpeg-full/bin" << "/usr/local/opt/ffmpeg-full/bin";
   dirs << "/opt/homebrew/bin" << "/usr/local/bin" << "/usr/bin";
 #else
   dirs << "/usr/local/bin" << "/usr/bin" << "/opt/homebrew/bin"
@@ -145,13 +148,13 @@ bool hasSubtitlesFilter() {
 }
 
 QString subtitlesFilterHint() {
-  QString hint = QString("This ffmpeg (%1) has no libass, so it cannot burn "
-                         "subtitles into the video. Install an ffmpeg with "
-                         "libass and put it first on PATH, or turn off hard "
-                         "subtitles.")
+  QString hint = QString("Embed skipped: this ffmpeg (%1) has no libass, so "
+                         "it cannot burn subtitles into the video. Turn off "
+                         "'Embed Subs' in Settings, or install an ffmpeg with "
+                         "libass and restart the app")
                      .arg(ffmpegPath());
 #ifdef Q_OS_MACOS
-  hint += " On macOS, Homebrew 'ffmpeg-full' has libass.";
+  hint += " (on macOS: brew install ffmpeg-full; the app finds it)";
 #endif
   return hint;
 }

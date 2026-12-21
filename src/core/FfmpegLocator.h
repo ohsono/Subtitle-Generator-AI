@@ -8,7 +8,8 @@
 // Search order (first match wins):
 //   1. A binary bundled next to the app: <appdir>/bin/ffmpeg[.exe], <appdir>/ffmpeg[.exe]
 //   2. The system PATH (QStandardPaths::findExecutable)
-//   3. Well-known install locations for the current platform
+//   3. Well-known install locations for the current platform. On macOS,
+//      Homebrew 'ffmpeg-full' comes first, because it has libass.
 //
 // Results are cached after the first successful lookup. Returns an empty string
 // when nothing is found, so callers can present an actionable error.

@@ -424,10 +424,12 @@ void TstPipeline::hardSubtitlesOrClearError() {
     QCOMPARE(result, QString("finished"));
     QVERIFY(QFileInfo(job.outputVideoPath).size() > 0);
   } else {
-    // Without libass, the job must fail at once with the hint. It must not
-    // show "finished".
-    QVERIFY2(result.contains("libass"), qPrintable(result));
+    // Without libass, the job makes the SRT, skips the embed, and fails with
+    // the hint. It must not show "finished".
+    QVERIFY2(result.startsWith("failed: Embed skipped"), qPrintable(result));
+    QVERIFY2(result.contains("Embed Subs"), qPrintable(result));
     QVERIFY(!QFile::exists(job.outputVideoPath));
+    checkSrt(job.outputSrtPath, false);
   }
 }
 

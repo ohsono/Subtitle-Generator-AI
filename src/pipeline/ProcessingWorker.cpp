@@ -42,14 +42,6 @@ void ProcessingWorker::run() {
     LOG_ERROR("FFmpeg not found. " + FfmpegLocator::installHint());
     return;
   }
-  // Hard subtitles need the libass 'subtitles' filter. Without this check,
-  // the job did all the work, then the embed failed and the job still
-  // showed "finished".
-  if (m_job.embedSubtitles && !FfmpegLocator::hasSubtitlesFilter()) {
-    emit failed(m_job.id, FfmpegLocator::subtitlesFilterHint());
-    LOG_ERROR(FfmpegLocator::subtitlesFilterHint());
-    return;
-  }
 
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))
@@ -130,44 +122,43 @@ void ProcessingWorker::run() {
     }
   }
 
+  // The problems after the SRT is saved. The job keeps the SRT, and it
+  // fails with these messages, so the user sees what is missing.
+  QStringList problems;
+  if (!translationError.isEmpty())
+    problems << QString("Translation failed: %1").arg(translationError);
+
   if (m_job.embedSubtitles && !m_job.outputVideoPath.isEmpty()) {
-    VideoEmbedder embedder(FfmpegLocator::ffmpegPath());
-    connect(&embedder, &VideoEmbedder::logMessage,
-            [](const QString &msg) { LOG_INFO(msg); });
-    connect(&embedder, &VideoEmbedder::progress, [this](int p) {
-      emit progress(m_job.id, 92 + p * 7 / 100, "Embedding");
-    });
-    QString embedError;
-    connect(&embedder, &VideoEmbedder::failed,
-            [&embedError](const QString &err) { embedError = err; });
-    bool embedded = false;
-    if (m_job.embedSubtitles) {
-      emit progress(m_job.id, 90, "Embedding Hard Subtitles");
-      embedded = embedder.embed(m_job.inputPath, m_job.outputSrtPath,
-                                m_job.outputVideoPath, m_job,
-                                EmbedMode::HardSub);
+    if (!FfmpegLocator::hasSubtitlesFilter()) {
+      // Hard subtitles need the libass 'subtitles' filter. Skip the embed
+      // instead of a failure before the transcription, so the SRT is made.
+      problems << FfmpegLocator::subtitlesFilterHint();
     } else {
-      // Generate soft sub (muxing tracks)
-      emit progress(m_job.id, 90, "Embedding Soft Subtitles");
-      embedded = embedder.embed(m_job.inputPath, m_job.outputSrtPath,
-                                m_job.outputVideoPath, m_job,
-                                EmbedMode::SoftSub);
-    }
-    if (!embedded) {
-      QFile::remove(tempWav);
-      emit failed(m_job.id,
-                  QString("Embedding failed: %1. The subtitles were saved to %2")
-                      .arg(embedError, m_job.outputSrtPath));
-      return;
+      VideoEmbedder embedder(FfmpegLocator::ffmpegPath());
+      connect(&embedder, &VideoEmbedder::logMessage,
+              [](const QString &msg) { LOG_INFO(msg); });
+      connect(&embedder, &VideoEmbedder::progress, [this](int p) {
+        emit progress(m_job.id, 92 + p * 7 / 100, "Embedding");
+      });
+      QString embedError;
+      connect(&embedder, &VideoEmbedder::failed,
+              [&embedError](const QString &err) { embedError = err; });
+      emit progress(m_job.id, 90, "Embedding Hard Subtitles");
+      if (!embedder.embed(m_job.inputPath, m_job.outputSrtPath,
+                          m_job.outputVideoPath, m_job, EmbedMode::HardSub))
+        problems << QString("Embedding failed: %1").arg(embedError);
     }
   }
 
   QFile::remove(tempWav);
-  if (!translationError.isEmpty()) {
-    emit failed(m_job.id,
-                QString("Translation failed: %1. Untranslated subtitles were "
-                        "saved to %2")
-                    .arg(translationError, m_job.outputSrtPath));
+  if (!problems.isEmpty()) {
+    const QString msg =
+        QString("%1. %2 subtitles were saved to %3")
+            .arg(problems.join(". "),
+                 translationError.isEmpty() ? "The" : "Untranslated",
+                 m_job.outputSrtPath);
+    LOG_WARN(QString("Job #%1: %2").arg(m_job.id).arg(msg));
+    emit failed(m_job.id, msg);
     return;
   }
   emit progress(m_job.id, 100, "Complete");
