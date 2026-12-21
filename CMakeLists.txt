@@ -109,6 +109,7 @@ set(HEADERS
     src/logging/Logger.h
     src/logging/LogModel.h
     src/ui/MainWindow.h
+    src/ui/AppSettings.h
     src/ui/SidebarWidget.h
     src/ui/panels/InputPanel.h
     src/ui/panels/SettingsPanel.h
@@ -219,6 +220,20 @@ if(SGA_BUILD_TESTS)
         SOURCES src/core/TranslationEngine.cpp src/core/TranslationEngine.h
                 tests/FakeTranslateServer.h
         LIBS Qt6::Network)
+    sga_add_test(tst_settings LABEL unit
+        SOURCES src/ui/panels/SettingsPanel.cpp src/ui/panels/SettingsPanel.h
+                src/ui/AppSettings.h
+                src/ui/widgets/ToggleSwitch.cpp src/ui/widgets/ToggleSwitch.h
+                src/ui/widgets/ModelDownloadDialog.cpp
+                src/ui/widgets/ModelDownloadDialog.h
+                src/core/TranscriptionEngine.cpp
+                src/core/TranscriptionEngine.h
+                src/core/CueBuilder.cpp
+                src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/logging/Logger.cpp src/logging/Logger.h
+        LIBS Qt6::Widgets Qt6::Network transcribe)
+    set_tests_properties(tst_settings PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     sga_add_test(tst_progresspanel LABEL unit
         SOURCES src/ui/panels/ProgressPanel.cpp src/ui/panels/ProgressPanel.h
                 src/ui/widgets/JobListWidget.cpp src/ui/widgets/JobListWidget.h

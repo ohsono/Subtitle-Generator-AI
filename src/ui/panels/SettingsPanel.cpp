@@ -1,5 +1,6 @@
 #include "SettingsPanel.h"
 #include "../../logging/Logger.h"
+#include "../AppSettings.h"
 #include "../../core/TranscriptionEngine.h"
 #include "../../core/TranslationEngine.h"
 #include "../widgets/ModelDownloadDialog.h"
@@ -13,6 +14,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QStandardPaths>
 #include <QThread>
@@ -78,11 +80,14 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addWidget(makeDivider(card));
 
     m_modelCombo = new QComboBox(card);
+    m_modelCombo->setObjectName("modelCombo");
     connect(m_modelCombo, &QComboBox::currentIndexChanged, [this] {
       QString path = m_modelCombo->currentData().toString();
       m_modelTierLabel->setText(
           path.isEmpty() ? ""
                          : "Tier: " + TranscriptionEngine::modelTier(path));
+      if (!m_restoring && !path.isEmpty())
+        AppSettings::setValue(AppSettings::kModelPath, path);
       emit settingsChanged();
     });
     m_modelCombo->setToolTip(
@@ -136,6 +141,7 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addWidget(m_modelTierLabel);
 
     m_fastModeToggle = new ToggleSwitch(card);
+    m_fastModeToggle->setObjectName("fastModeToggle");
     m_fastModeToggle->setToolTip(
         "No effect with the current engine (transcribe.cpp has no beam "
         "search). For faster runs, select a smaller model.");
@@ -168,16 +174,19 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addWidget(makeDivider(card));
 
     m_fontCombo = new QFontComboBox(card);
+    m_fontCombo->setObjectName("fontCombo");
     m_fontCombo->setCurrentFont(QFont("Arial"));
     cl->addLayout(formRow(card, "Font:", m_fontCombo, true));
 
     m_fontSizeSpin = new QSpinBox(card);
+    m_fontSizeSpin->setObjectName("fontSizeSpin");
     m_fontSizeSpin->setRange(8, 120);
     m_fontSizeSpin->setValue(10);
     m_fontSizeSpin->setFixedWidth(90);
     cl->addLayout(formRow(card, "Size:", m_fontSizeSpin, false));
 
     m_colorBtn = new QPushButton("Pick Color", card);
+    m_colorBtn->setObjectName("colorButton");
     m_colorBtn->setFixedWidth(120);
     m_colorBtn->setMinimumHeight(28);
     m_colorBtn->setStyleSheet(
@@ -187,12 +196,14 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addLayout(formRow(card, "Color:", m_colorBtn, false));
 
     m_alignCombo = new QComboBox(card);
+    m_alignCombo->setObjectName("positionCombo");
     m_alignCombo->addItems({"Bottom Center", "Bottom Left", "Bottom Right",
                             "Top Center", "Top Left", "Top Right", "Center",
                             "Center Left", "Center Right"});
     cl->addLayout(formRow(card, "Position:", m_alignCombo, true));
 
     m_outlineSpin = new QSpinBox(card);
+    m_outlineSpin->setObjectName("outlineSpin");
     m_outlineSpin->setRange(0, 10);
     m_outlineSpin->setValue(1);
     m_outlineSpin->setFixedWidth(90);
@@ -219,6 +230,7 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addWidget(makeDivider(card));
 
     m_outputDirEdit = new QLineEdit(card);
+    m_outputDirEdit->setObjectName("outputDirEdit");
     m_outputDirEdit->setPlaceholderText("Select output directory...");
     m_outputDirEdit->setText(
         QStandardPaths::writableLocation(QStandardPaths::DesktopLocation));
@@ -236,10 +248,12 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     }
 
     m_embedToggle = new ToggleSwitch(card);
+    m_embedToggle->setObjectName("embedToggle");
     m_embedToggle->setChecked(true);
     cl->addLayout(formRow(card, "Embed Subs:", m_embedToggle, false));
 
     m_parallelSpin = new QSpinBox(card);
+    m_parallelSpin->setObjectName("parallelSpin");
     m_parallelSpin->setToolTip("Number of videos to process concurrently. "
                                "Increasing this requires more RAM.");
     m_parallelSpin->setRange(1, QThread::idealThreadCount());
@@ -266,20 +280,24 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addWidget(makeDivider(card));
 
     m_translateToggle = new ToggleSwitch(card);
+    m_translateToggle->setObjectName("translateToggle");
     cl->addLayout(formRow(card, "Enable:", m_translateToggle, false));
 
     m_srcLangCombo = new QComboBox(card);
+    m_srcLangCombo->setObjectName("sourceLangCombo");
     for (const QString &lang : TranslationEngine::supportedLanguages())
       m_srcLangCombo->addItem(lang);
     cl->addLayout(formRow(card, "Source Lang:", m_srcLangCombo, true));
 
     m_tgtLangCombo = new QComboBox(card);
+    m_tgtLangCombo->setObjectName("targetLangCombo");
     for (const QString &lang : TranslationEngine::supportedLanguages())
       m_tgtLangCombo->addItem(lang);
     m_tgtLangCombo->setCurrentText("English");
     cl->addLayout(formRow(card, "Target Lang:", m_tgtLangCombo, true));
 
     m_endpointEdit = new QLineEdit(card);
+    m_endpointEdit->setObjectName("endpointEdit");
     m_endpointEdit->setPlaceholderText("http://127.0.0.1:5001");
     m_endpointEdit->setText("http://127.0.0.1:5001");
     cl->addLayout(formRow(card, "API Endpoint:", m_endpointEdit, true));
@@ -303,6 +321,95 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
   outerVl->addWidget(scroll);
 
   refreshModels();
+  restoreSettings();
+  connectSaving();
+}
+
+void SettingsPanel::restoreSettings() {
+  using namespace AppSettings;
+  QScopedValueRollback<bool> guard(m_restoring, true);
+
+  // refreshModels() already selected the saved model when the model folders
+  // have it. A model that the user selected with Browse is in another folder.
+  const QString model = value(kModelPath).toString();
+  if (!model.isEmpty() && selectedModelPath() != model) {
+    if (QFileInfo::exists(model))
+      setModelPath(model);
+    else
+      LOG_INFO(QString("The saved model %1 no longer exists. Select a model.")
+                   .arg(model));
+  }
+
+  m_fastModeToggle->setChecked(value(kFastMode, false).toBool());
+  if (contains(kFontName))
+    m_fontCombo->setCurrentFont(QFont(value(kFontName).toString()));
+  m_fontSizeSpin->setValue(value(kFontSize, m_fontSizeSpin->value()).toInt());
+  applyColor(value(kFontColor, m_currentColorHex).toString());
+  const int pos = value(kPosition, 0).toInt();
+  if (pos >= 0 && pos < m_alignCombo->count())
+    m_alignCombo->setCurrentIndex(pos);
+  m_outlineSpin->setValue(value(kOutline, m_outlineSpin->value()).toInt());
+
+  const QString outDir = value(kOutputDir).toString();
+  if (!outDir.isEmpty()) {
+    if (QDir(outDir).exists())
+      m_outputDirEdit->setText(outDir);
+    else
+      LOG_INFO(QString("The saved output folder %1 no longer exists. Using %2.")
+                   .arg(outDir, m_outputDirEdit->text()));
+  }
+  m_embedToggle->setChecked(value(kEmbed, m_embedToggle->isChecked()).toBool());
+  m_parallelSpin->setValue(value(kParallel, m_parallelSpin->value()).toInt());
+
+  m_translateToggle->setChecked(value(kTranslate, false).toBool());
+  const std::pair<QComboBox *, const char *> langs[] = {
+      {m_srcLangCombo, kSourceLang}, {m_tgtLangCombo, kTargetLang}};
+  for (const auto &[combo, key] : langs) {
+    const int i = combo->findText(value(key).toString());
+    if (i >= 0)
+      combo->setCurrentIndex(i);
+  }
+  if (contains(kEndpoint))
+    m_endpointEdit->setText(value(kEndpoint).toString());
+}
+
+void SettingsPanel::connectSaving() {
+  using namespace AppSettings;
+  // Each lambda saves one value. m_restoring stops a save while code, not
+  // the user, changes a widget.
+  auto save = [this](const char *key) {
+    return [this, key](const QVariant &v) {
+      if (!m_restoring)
+        AppSettings::setValue(key, v);
+    };
+  };
+  connect(m_fastModeToggle, &ToggleSwitch::toggled, this, save(kFastMode));
+  connect(m_fontCombo, &QFontComboBox::currentFontChanged, this,
+          [s = save(kFontName)](const QFont &f) { s(f.family()); });
+  connect(m_fontSizeSpin, &QSpinBox::valueChanged, this, save(kFontSize));
+  connect(m_alignCombo, &QComboBox::currentIndexChanged, this, save(kPosition));
+  connect(m_outlineSpin, &QSpinBox::valueChanged, this, save(kOutline));
+  connect(m_outputDirEdit, &QLineEdit::textChanged, this, save(kOutputDir));
+  connect(m_embedToggle, &ToggleSwitch::toggled, this, save(kEmbed));
+  connect(m_parallelSpin, &QSpinBox::valueChanged, this, save(kParallel));
+  connect(m_translateToggle, &ToggleSwitch::toggled, this, save(kTranslate));
+  connect(m_srcLangCombo, &QComboBox::currentTextChanged, this,
+          save(kSourceLang));
+  connect(m_tgtLangCombo, &QComboBox::currentTextChanged, this,
+          save(kTargetLang));
+  connect(m_endpointEdit, &QLineEdit::textChanged, this, save(kEndpoint));
+}
+
+void SettingsPanel::applyColor(const QString &hex) {
+  const QColor color("#" + hex);
+  if (!color.isValid())
+    return;
+  m_currentColorHex = color.name().remove('#').toUpper();
+  const QString textCol = color.lightness() < 128 ? "white" : "black";
+  m_colorBtn->setStyleSheet(
+      QString("background-color: %1; color: %2; border: 1px solid #ccc;")
+          .arg(color.name())
+          .arg(textCol));
 }
 
 void SettingsPanel::browseOutputDir() {
@@ -323,6 +430,11 @@ void SettingsPanel::browseModels() {
 }
 
 void SettingsPanel::refreshModels() {
+  // Keep the selected model, or at the first call, select the saved model.
+  QString keep = m_modelCombo->currentData().toString();
+  if (keep.isEmpty())
+    keep = AppSettings::value(AppSettings::kModelPath).toString();
+  QScopedValueRollback<bool> guard(m_restoring, true);
   m_modelCombo->clear();
   QStringList models = TranscriptionEngine::discoverModels();
   // Log the old whisper.cpp files only once in each run of the app.
@@ -342,6 +454,9 @@ void SettingsPanel::refreshModels() {
   } else {
     for (const QString &m : models)
       m_modelCombo->addItem(QFileInfo(m).fileName(), m);
+    const int i = m_modelCombo->findData(keep);
+    if (i >= 0)
+      m_modelCombo->setCurrentIndex(i);
   }
 }
 
@@ -368,12 +483,8 @@ void SettingsPanel::pickColor() {
   QColor color = QColorDialog::getColor(QColor("#" + m_currentColorHex), this,
                                         "Select Subtitle Color");
   if (color.isValid()) {
-    m_currentColorHex = color.name().remove('#').toUpper();
-    QString textCol = color.lightness() < 128 ? "white" : "black";
-    m_colorBtn->setStyleSheet(
-        QString("background-color: %1; color: %2; border: 1px solid #ccc;")
-            .arg(color.name())
-            .arg(textCol));
+    applyColor(color.name().remove('#'));
+    AppSettings::setValue(AppSettings::kFontColor, m_currentColorHex);
     emit settingsChanged();
   }
 }

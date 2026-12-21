@@ -1,5 +1,6 @@
 #include "InputPanel.h"
 #include "../../logging/Logger.h"
+#include "../AppSettings.h"
 #include "../../pipeline/FileScanner.h"
 #include <QDir>
 #include <QDragEnterEvent>
@@ -88,19 +89,20 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent) {
 
 void InputPanel::addFile() {
   QStringList paths = QFileDialog::getOpenFileNames(
-      this, "Add Video Files",
-      QStandardPaths::writableLocation(QStandardPaths::MoviesLocation),
+      this, "Add Video Files", AppSettings::lastInputDir(),
       "Video Files (*.mp4 *.mkv *.avi *.mov *.webm *.flv *.wmv *.m4v *.ts "
       "*.mpg *.mpeg);;All Files (*)");
+  if (!paths.isEmpty())
+    AppSettings::setLastInputDir(QFileInfo(paths.first()).absolutePath());
   addFilePaths(paths);
 }
 
 void InputPanel::addFolder() {
   QString folder = QFileDialog::getExistingDirectory(
-      this, "Add Folder",
-      QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+      this, "Add Folder", AppSettings::lastInputDir());
   if (folder.isEmpty())
     return;
+  AppSettings::setLastInputDir(folder);
   LOG_INFO(QString("Scanning folder: %1").arg(folder));
   addFilePaths(FileScanner::scan(folder, true));
 }

@@ -61,6 +61,15 @@ private:
   QPushButton *m_colorBtn;
   QString m_currentColorHex = "FFFFFF";
 
+  // Sets the widgets from the saved settings. A saved folder or model that
+  // no longer exists is not used.
+  void restoreSettings();
+  // Saves each change of a widget at once.
+  void connectSaving();
+  void applyColor(const QString &hex);
+  // True while code (not the user) changes the widgets. No save then.
+  bool m_restoring = false;
+
   QWidget *makeCard(QWidget *content, const QString &title);
   QWidget *makeRow(QWidget *label, QWidget *control);
 };
