@@ -1,6 +1,7 @@
 // Unit tests for SubtitleLayout: line limits from the video size and the
 // font. They run with QT_QPA_PLATFORM=offscreen.
 #include "core/SubtitleLayout.h"
+#include <QFontDatabase>
 #include <QtTest>
 
 class TstLayout : public QObject {
@@ -48,6 +49,9 @@ void TstLayout::biggerFontGivesWiderText() {
 }
 
 void TstLayout::cjkIsWiderThanLatin() {
+  // Without a Japanese font, Qt measures empty boxes, not the glyphs.
+  if (QFontDatabase::families(QFontDatabase::Japanese).isEmpty())
+    QSKIP("No installed font has Japanese glyphs (on Linux: fonts-noto-cjk)");
   const CueLimits l = SubtitleLayout::limitsForVideo({1920, 1080}, "Arial", 24, 0);
   // 10 Japanese characters take more width than 10 Latin letters.
   QVERIFY(width(l, QString::fromUtf8("今日はとても良い天気で")) >

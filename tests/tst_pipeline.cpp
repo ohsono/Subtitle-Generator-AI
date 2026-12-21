@@ -80,6 +80,11 @@ QString allText(const QList<Cue> &cues) {
   return all;
 }
 
+QStringList words(const QString &text) {
+  static const QRegularExpression space("\\s+");
+  return text.split(space, Qt::SkipEmptyParts);
+}
+
 int keywordHits(const QList<Cue> &cues) {
   const QString all = allText(cues);
   int hits = 0;
@@ -376,12 +381,18 @@ void TstPipeline::translationInJob() {
   const QList<Cue> cues = readSrt(job.outputSrtPath, &error);
   QVERIFY2(error.isEmpty(), qPrintable(error));
   QVERIFY(!cues.isEmpty());
-  // First the server check, then one request for each cue.
-  QCOMPARE(server.requests.size(), cues.size() + 1);
+  // First the server check, then one request for each segment.
+  QVERIFY(server.requests.size() >= 2);
   QCOMPARE(server.requests[0].path, QByteArray("/languages"));
-  for (const Cue &c : cues)
-    QVERIFY2(c.lines.join(' ').startsWith("[es] "), qPrintable(c.lines.join(' ')));
   QCOMPARE(server.requests[1].body.value("source").toString(), QString("en"));
+  // The app translates first and then splits a long cue to fit the video.
+  // So a cue can be a part of a segment. The words must be the same as the
+  // translated texts, in the same sequence.
+  QString sent;
+  for (int i = 1; i < server.requests.size(); ++i)
+    sent += "[es] " + server.requests[i].body.value("q").toString() + ' ';
+  QCOMPARE(words(allText(cues)), words(sent.toLower()));
+  QVERIFY(cues.size() >= server.requests.size() - 1);
 }
 
 void TstPipeline::translationFailureKeepsSrt() {
