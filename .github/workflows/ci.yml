@@ -121,7 +121,7 @@ jobs:
           cmake -S . -B build -G Ninja $CMAKE_COMMON $LAUNCHERS
           cmake --build build -j
           if [ -n "$LAUNCHERS" ]; then ccache -s; fi
-          ctest --test-dir build -L unit --output-on-failure
+          ctest --test-dir build -L unit -V --output-on-failure
 
       - name: Build and test (Windows)
         if: matrix.kind == 'windows'
@@ -131,7 +131,7 @@ jobs:
           cmake -S . -B build -G Ninja $CMAKE_COMMON $CCACHE_LAUNCHERS
           cmake --build build -j
           ccache -s
-          ctest --test-dir build -L unit --output-on-failure
+          ctest --test-dir build -L unit -V --output-on-failure
 
   pipeline:
     name: pipeline (Linux, CPU)
@@ -214,4 +214,4 @@ jobs:
           ccache -s
 
       - name: Pipeline tests
-        run: ctest --test-dir build -L pipeline --output-on-failure
+        run: ctest --test-dir build -L pipeline -V --output-on-failure
