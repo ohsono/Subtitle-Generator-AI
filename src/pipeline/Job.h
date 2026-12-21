@@ -1,6 +1,5 @@
 #pragma once
 #include <QAtomicInt>
-#include <QDir>
 #include <QFileInfo>
 #include <QString>
 #include <QStringList>
@@ -25,10 +24,16 @@ enum class TranslationMethod {
 
 // The output path of a job without the extension: the output folder plus the
 // name of the input file. A folder that ends in a slash gives no "//".
+// QDir::cleanPath() is not used, because on Windows it keeps a "//" at the
+// start (a network path), so the folder "/" gave "//name".
 inline QString outputBasePath(const QString &outputDir,
                               const QString &inputPath) {
-  return QDir::cleanPath(outputDir + '/' +
-                         QFileInfo(inputPath).completeBaseName());
+  QString dir = outputDir;
+  while (dir.size() > 1 && (dir.endsWith('/') || dir.endsWith('\\')))
+    dir.chop(1);
+  if (!dir.endsWith('/') && !dir.endsWith('\\'))
+    dir += '/';
+  return dir + QFileInfo(inputPath).completeBaseName();
 }
 
 struct Job {
