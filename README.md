@@ -88,8 +88,8 @@ The app uses FFmpeg for two steps. Translation does not use FFmpeg.
 | Audio extraction (`ffprobe`, `ffmpeg`) | Each job | transcribe.cpp reads only raw 16 kHz audio. FFmpeg converts the video or audio file to a 16 kHz mono WAV. |
 | Burn-in of subtitles (`ffmpeg` with the `subtitles` filter) | Only when **Embed Subs** is on | FFmpeg draws the text into the video and encodes it again. This filter needs an FFmpeg with **libass**. |
 
-If FFmpeg has no libass, the job saves the SRT file, skips the burn-in, and shows
-a message. Homebrew `ffmpeg` has no libass. On macOS, run `brew install ffmpeg-full`:
+If FFmpeg has no libass, the job saves the SRT file, skips the burn-in, and
+finishes with an amber warning. Homebrew `ffmpeg` has no libass. On macOS, run `brew install ffmpeg-full`:
 the app looks for it first, in `/opt/homebrew/opt/ffmpeg-full/bin`. Or turn off
 **Embed Subs** in Settings.
 

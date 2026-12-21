@@ -98,6 +98,7 @@ int keywordHits(const QList<Cue> &cues) {
 struct Recorder {
   QList<int> started;
   QMap<int, QString> result; // "finished", "failed: ..." or "cancelled"
+  QMap<int, QString> warning;
   int completions = 0;
 
   explicit Recorder(BatchProcessor &bp) {
@@ -107,6 +108,8 @@ struct Recorder {
                      [this](int id, const QString &) { result[id] = "finished"; });
     QObject::connect(&bp, &BatchProcessor::jobFailed,
                      [this](int id, const QString &e) { result[id] = "failed: " + e; });
+    QObject::connect(&bp, &BatchProcessor::jobWarning,
+                     [this](int id, const QString &w) { warning[id] = w; });
     QObject::connect(&bp, &BatchProcessor::jobCancelled,
                      [this](int id) { result[id] = "cancelled"; });
     QObject::connect(&bp, &BatchProcessor::allJobsCompleted,
@@ -495,10 +498,12 @@ void TstPipeline::hardSubtitlesOrClearError() {
     QCOMPARE(result, QString("finished"));
     QVERIFY(QFileInfo(job.outputVideoPath).size() > 0);
   } else {
-    // Without libass, the job makes the SRT, skips the embed, and fails with
-    // the hint. It must not show "finished".
-    QVERIFY2(result.startsWith("failed: Embed skipped"), qPrintable(result));
-    QVERIFY2(result.contains("Embed Subs"), qPrintable(result));
+    // Without libass, the job makes the SRT and skips the embed. The SRT is
+    // the main result, so the job finishes with the hint as a warning.
+    QCOMPARE(result, QString("finished"));
+    const QString warning = r.warning.value(job.id);
+    QVERIFY2(warning.startsWith("Embed skipped"), qPrintable(warning));
+    QVERIFY2(warning.contains("Embed Subs"), qPrintable(warning));
     QVERIFY(!QFile::exists(job.outputVideoPath));
     checkSrt(job.outputSrtPath, false);
   }

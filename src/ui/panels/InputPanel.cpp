@@ -178,8 +178,7 @@ QList<Job> InputPanel::buildJobs(const QString &outputDir,
     job.outlineThickness = outlineThickness;
     job.alignment = alignment;
 
-    QFileInfo fi(path);
-    QString base = outputDir + "/" + fi.completeBaseName();
+    const QString base = outputBasePath(outputDir, path);
     job.outputSrtPath = base + ".srt";
     job.outputVideoPath = embedSubs ? base + "_subbed.mp4" : QString();
     jobs.append(job);
