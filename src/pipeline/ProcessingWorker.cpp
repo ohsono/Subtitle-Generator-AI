@@ -185,8 +185,10 @@ void ProcessingWorker::run() {
     }
   }
 
-  // The problems after the SRT is saved. The job keeps the SRT, and it
-  // fails with these messages, so the user sees what is missing.
+  // The problems after the SRT is saved. The job keeps the SRT in all
+  // cases. A failed translation fails the job, because the SRT then has the
+  // wrong language. A problem with the embed only gives a warning, because
+  // the SRT is the main result.
   QStringList problems;
   if (!translationError.isEmpty())
     problems << QString("Translation failed: %1").arg(translationError);
@@ -214,22 +216,21 @@ void ProcessingWorker::run() {
   }
 
   QFile::remove(tempWav);
-  if (!problems.isEmpty()) {
-    if (!transcriptionWarning.isEmpty())
-      problems << transcriptionWarning;
+  if (!transcriptionWarning.isEmpty())
+    problems << transcriptionWarning;
+  if (!translationError.isEmpty()) {
     const QString msg =
-        QString("%1. %2 subtitles were saved to %3")
-            .arg(problems.join(". "),
-                 translationError.isEmpty() ? "The" : "Untranslated",
-                 m_job.outputSrtPath);
+        QString("%1. Untranslated subtitles were saved to %2")
+            .arg(problems.join(". "), m_job.outputSrtPath);
     LOG_WARN(QString("Job #%1: %2").arg(m_job.id).arg(msg));
     emit failed(m_job.id, msg);
     return;
   }
   emit progress(m_job.id, 100, "Complete");
-  if (!transcriptionWarning.isEmpty()) {
-    LOG_WARN(QString("Job #%1: %2").arg(m_job.id).arg(transcriptionWarning));
-    emit warning(m_job.id, transcriptionWarning);
+  if (!problems.isEmpty()) {
+    const QString msg = problems.join(". ");
+    LOG_WARN(QString("Job #%1: %2").arg(m_job.id).arg(msg));
+    emit warning(m_job.id, msg);
   }
   emit finished(m_job.id, m_job.outputSrtPath);
   LOG_INFO(QString("Job #%1 finished").arg(m_job.id));

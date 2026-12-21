@@ -17,6 +17,7 @@ private slots:
   void removeQueuedUnknownIdReturnsFalse();
   void takeAllQueuedReturnsIdsAndEmptiesQueue();
   void queueWorksAfterTakeAll();
+  void outputPathHasNoDoubleSlash();
 };
 
 static Job makeJob(const QString &path) {
@@ -116,6 +117,13 @@ void TstJobQueue::queueWorksAfterTakeAll() {
   Job out;
   QVERIFY(q.dequeue(out));
   QCOMPARE(out.id, b.id);
+}
+
+void TstJobQueue::outputPathHasNoDoubleSlash() {
+  QCOMPARE(outputBasePath("/out/sub", "/in/a.b.mp4"), QString("/out/sub/a.b"));
+  // A folder that ends in a slash gave "/out/sub//a.b".
+  QCOMPARE(outputBasePath("/out/sub/", "/in/a.b.mp4"), QString("/out/sub/a.b"));
+  QCOMPARE(outputBasePath("/", "/in/a.mp4"), QString("/a"));
 }
 
 QTEST_GUILESS_MAIN(TstJobQueue)
