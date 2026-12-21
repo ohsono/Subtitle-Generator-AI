@@ -252,6 +252,11 @@ if(SGA_BUILD_TESTS)
     # sga_add_test(<name> LABEL <unit|pipeline> SOURCES ... LIBS ...)
     # Label "unit" needs no model. Label "pipeline" needs the models and the
     # audio that tests/tst_pipeline.cpp names, and skips without them.
+    # On Windows, a Qt Test program writes its log only to a file, so each
+    # test runs through cmake/RunQtTest.cmake, which prints the file. Set
+    # SGA_QTEST_LOG_FILE=ON on another OS to test that script.
+    option(SGA_QTEST_LOG_FILE "Run each test through cmake/RunQtTest.cmake"
+           ${WIN32})
     function(sga_add_test name)
         cmake_parse_arguments(T "" "LABEL" "SOURCES;LIBS" ${ARGN})
         add_executable(${name} tests/${name}.cpp ${T_SOURCES})
@@ -259,7 +264,14 @@ if(SGA_BUILD_TESTS)
         target_link_libraries(${name} PRIVATE Qt6::Core Qt6::Test ${T_LIBS})
         set_target_properties(${name} PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-        add_test(NAME ${name} COMMAND ${name})
+        if(SGA_QTEST_LOG_FILE)
+            add_test(NAME ${name} COMMAND ${CMAKE_COMMAND}
+                -DTEST_EXE=$<TARGET_FILE:${name}>
+                -DTEST_LOG=${CMAKE_BINARY_DIR}/tests/${name}.log
+                -P ${CMAKE_SOURCE_DIR}/cmake/RunQtTest.cmake)
+        else()
+            add_test(NAME ${name} COMMAND ${name})
+        endif()
         set_tests_properties(${name} PROPERTIES LABELS ${T_LABEL})
     endfunction()
 
