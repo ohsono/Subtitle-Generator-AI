@@ -288,6 +288,12 @@ translated text. A line never starts with closing punctuation such as `。` or `
 Without a video stream (an audio file), the app uses 1920 x 1080. The 42-character
 limit also stays.
 
+**Wrap text to fit the frame.** A video player can show the SRT file with a
+larger font than the font in Settings. This box in Subtitle Appearance (on by
+default) adds a limit that does not depend on the font. A line has a maximum of
+42 units: a CJK or Hangul character is 2 units, and other characters are 1 unit.
+Thus a line has a maximum of 21 Japanese characters or 42 Latin characters.
+
 > **Old model files:** the app does not load the whisper.cpp `ggml-*.bin` files any
 > more. It logs a message if it finds them. Download the GGUF version with
 > **Get Models**. The app does not delete the old files.

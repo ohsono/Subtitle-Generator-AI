@@ -87,8 +87,12 @@ void ProcessingWorker::run() {
                  .arg(videoSize.width())
                  .arg(videoSize.height()));
   }
-  const CueLimits cueLimits = SubtitleLayout::limitsForVideo(
+  CueLimits cueLimits = SubtitleLayout::limitsForVideo(
       videoSize, m_job.fontName, m_job.fontSize, m_job.outlineThickness);
+  // A video player can show the SRT with a larger font than the font in
+  // Settings. This limit does not depend on the font.
+  if (m_job.wrapToFrame)
+    cueLimits.maxLineUnits = SubtitleLayout::frameLineUnits();
 
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))

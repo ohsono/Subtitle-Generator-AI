@@ -19,6 +19,7 @@ inline constexpr char kFontSize[] = "subtitle/size";
 inline constexpr char kFontColor[] = "subtitle/color";
 inline constexpr char kPosition[] = "subtitle/position";
 inline constexpr char kOutline[] = "subtitle/outline";
+inline constexpr char kWrapText[] = "subtitle/wrapText";
 inline constexpr char kOutputDir[] = "output/dir";
 inline constexpr char kEmbed[] = "output/embed";
 inline constexpr char kParallel[] = "output/parallel";

@@ -256,6 +256,7 @@ void MainWindow::onStartProcessing() {
   QString color = m_settingsPanel->subtitleFontColor();
   int outline = m_settingsPanel->subtitleOutlineThickness();
   int align = m_settingsPanel->subtitleAlignment();
+  const bool wrap = m_settingsPanel->wrapTextEnabled();
 
   QList<Job> jobs =
       m_inputPanel->buildJobs(outDir, model, srcLang, tgtLang, translate, embed,
@@ -268,6 +269,7 @@ void MainWindow::onStartProcessing() {
   for (Job &j : jobs) {
     j.translationEndpoint = endpoint;
     j.translationMethod = method;
+    j.wrapToFrame = wrap;
     m_queue->enqueue(j);
     m_progressPanel->addQueuedJob(j);
   }
