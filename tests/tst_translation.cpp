@@ -15,6 +15,10 @@ private slots:
   void errorStopsAndKeepsOtherCues();
   void refusedConnectionGivesError();
   void airPlayReceiverGivesHint();
+  void requestWithNoAnswerTimesOut();
+  void checkServerAsksForLanguages();
+  void checkServerFailsWhenRefused();
+  void checkServerFailsOnHttpError();
 };
 
 static QList<TranscriptSegment> cues(const QStringList &texts) {
@@ -139,6 +143,60 @@ void TstTranslation::airPlayReceiverGivesHint() {
   auto segs = cues({"Hello."});
   QVERIFY(!engine.translate(segs, "en", "es"));
   QVERIFY2(engine.lastError().contains("AirPlay"), qPrintable(engine.lastError()));
+}
+
+void TstTranslation::requestWithNoAnswerTimesOut() {
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &) {
+    FakeTranslateServer::Reply rep;
+    rep.noReply = true;
+    return rep;
+  };
+  TranslationEngine engine;
+  engine.setEndpoint(server.url());
+  engine.setTimeoutMs(300);
+  auto segs = cues({"Hello."});
+  QElapsedTimer t;
+  t.start();
+  QVERIFY(!engine.translate(segs, "en", "es"));
+  QVERIFY(t.elapsed() < 5000);
+  QVERIFY2(engine.lastError().contains("No answer"), qPrintable(engine.lastError()));
+}
+
+void TstTranslation::checkServerAsksForLanguages() {
+  FakeTranslateServer server;
+  TranslationEngine engine;
+  engine.setEndpoint(server.url());
+  QVERIFY2(engine.checkServer(), qPrintable(engine.lastError()));
+  QCOMPARE(server.requests.size(), 1);
+  QCOMPARE(server.requests[0].method, QByteArray("GET"));
+  QCOMPARE(server.requests[0].path, QByteArray("/languages"));
+}
+
+void TstTranslation::checkServerFailsWhenRefused() {
+  quint16 port = 0;
+  {
+    FakeTranslateServer closed;
+    port = QUrl(closed.url()).port();
+  }
+  TranslationEngine engine;
+  engine.setEndpoint(QString("http://127.0.0.1:%1").arg(port));
+  QVERIFY(!engine.checkServer());
+  QVERIFY2(engine.lastError().contains("libretranslate --port 5001"),
+           qPrintable(engine.lastError()));
+}
+
+void TstTranslation::checkServerFailsOnHttpError() {
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &) {
+    FakeTranslateServer::Reply rep;
+    rep.status = 404;
+    return rep;
+  };
+  TranslationEngine engine;
+  engine.setEndpoint(server.url());
+  QVERIFY(!engine.checkServer());
+  QVERIFY(!engine.lastError().isEmpty());
 }
 
 QTEST_GUILESS_MAIN(TstTranslation)

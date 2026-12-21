@@ -23,6 +23,7 @@ inline constexpr char kOutputDir[] = "output/dir";
 inline constexpr char kEmbed[] = "output/embed";
 inline constexpr char kParallel[] = "output/parallel";
 inline constexpr char kTranslate[] = "translation/enabled";
+inline constexpr char kTransMethod[] = "translation/method";
 inline constexpr char kSourceLang[] = "translation/source";
 inline constexpr char kTargetLang[] = "translation/target";
 inline constexpr char kEndpoint[] = "translation/endpoint";

@@ -43,6 +43,7 @@ void TranscriptionEngine::unloadModel() {
   m_arch.clear();
   m_languages.clear();
   m_autoDetect = false;
+  m_supportsTranslate = false;
   m_maxTimestampKind = TRANSCRIBE_TIMESTAMPS_NONE;
 }
 
@@ -85,6 +86,7 @@ bool TranscriptionEngine::openModel(const QString &modelPath, bool cpuOnly) {
     for (int i = 0; i < caps.n_languages; ++i)
       m_languages.append(QString::fromUtf8(caps.languages[i]));
     m_autoDetect = caps.supports_language_detect;
+    m_supportsTranslate = caps.supports_translate;
     m_maxTimestampKind = caps.max_timestamp_kind;
   }
   m_cpuOnly = cpuOnly;
@@ -123,7 +125,8 @@ bool TranscriptionEngine::loadModel(const QString &modelPath) {
 
 bool TranscriptionEngine::transcribe(const QString &wavPath,
                                      QList<TranscriptSegment> &outSegments,
-                                     const QString &language, bool fastMode) {
+                                     const QString &language, bool fastMode,
+                                     bool translateToEnglish) {
   Q_UNUSED(fastMode);
   m_cancelled = false;
   m_lastError.clear();
@@ -140,8 +143,18 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
                         "Supported languages: %2")
                     .arg(language, m_languages.join(", ")));
 
-  emit logMessage(QString("Transcribing: %1 [lang=%2]")
-                      .arg(QFileInfo(wavPath).fileName(), language));
+  // Only Whisper gives timestamps when it translates. Other models that can
+  // translate (Canary, Granite) give no timestamps, so no subtitles.
+  if (translateToEnglish && (m_arch != "whisper" || !m_supportsTranslate))
+    return fail(QString("The model %1 cannot translate speech to English. "
+                        "Select a multilingual Whisper model (not .en), or "
+                        "select the LibreTranslate method in Settings.")
+                    .arg(QFileInfo(m_modelPath).fileName()));
+
+  emit logMessage(QString("%1: %2 [lang=%3]")
+                      .arg(translateToEnglish ? "Translating speech to English"
+                                              : "Transcribing",
+                           QFileInfo(wavPath).fileName(), language));
 
   QFile f(wavPath);
   if (!f.open(QIODevice::ReadOnly))
@@ -167,7 +180,9 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
 
   transcribe_run_params rp;
   transcribe_run_params_init(&rp);
-  rp.task = TRANSCRIBE_TASK_TRANSCRIBE;
+  rp.task = translateToEnglish ? TRANSCRIBE_TASK_TRANSLATE
+                               : TRANSCRIBE_TASK_TRANSCRIBE;
+  rp.target_language = translateToEnglish ? "en" : nullptr;
   rp.timestamps = useWords ? TRANSCRIBE_TIMESTAMPS_WORD
                            : TRANSCRIBE_TIMESTAMPS_SEGMENT;
   const QByteArray langBytes = language.toUtf8();

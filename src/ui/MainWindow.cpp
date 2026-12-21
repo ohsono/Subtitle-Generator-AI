@@ -259,8 +259,13 @@ void MainWindow::onStartProcessing() {
       m_inputPanel->buildJobs(outDir, model, srcLang, tgtLang, translate, embed,
                               fast, font, size, color, outline, align);
   const QString endpoint = m_settingsPanel->translationEndpoint().trimmed();
+  const TranslationMethod method =
+      m_settingsPanel->translationMethod() == "whisper"
+          ? TranslationMethod::WhisperToEnglish
+          : TranslationMethod::LibreTranslate;
   for (Job &j : jobs) {
     j.translationEndpoint = endpoint;
+    j.translationMethod = method;
     m_queue->enqueue(j);
     m_progressPanel->addQueuedJob(j);
   }

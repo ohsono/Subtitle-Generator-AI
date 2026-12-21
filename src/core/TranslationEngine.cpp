@@ -60,6 +60,7 @@ bool TranslationEngine::translateText(const QString &text, const QString &src,
   body["target"] = tgt;
   body["format"] = "text";
 
+  request.setTransferTimeout(m_timeoutMs);
   QByteArray payload = QJsonDocument(body).toJson();
   QNetworkReply *reply = m_net.post(request, payload);
 
@@ -82,6 +83,11 @@ bool TranslationEngine::translateText(const QString &text, const QString &src,
                 "as the API endpoint in Settings, or turn off AirPlay Receiver "
                 "in System Settings > General > AirDrop & Handoff")
             .arg(m_endpoint);
+  } else if (reply->error() == QNetworkReply::OperationCanceledError ||
+             reply->error() == QNetworkReply::TimeoutError) {
+    m_lastError = QString("No answer from %1 in %2 s")
+                      .arg(m_endpoint)
+                      .arg(m_timeoutMs / 1000.0);
   } else if (obj.contains("error")) {
     m_lastError = QString("%1 (%2)").arg(obj.value("error").toString(),
                                          reply->errorString());
@@ -91,6 +97,37 @@ bool TranslationEngine::translateText(const QString &text, const QString &src,
     m_lastError = QString("Unexpected response from %1").arg(url.toString());
   }
 
+  reply->deleteLater();
+  return ok;
+}
+
+bool TranslationEngine::checkServer() {
+  m_lastError.clear();
+  QNetworkRequest request(QUrl(m_endpoint + "/languages"));
+  request.setTransferTimeout(qMin(m_timeoutMs, 5000));
+  QNetworkReply *reply = m_net.get(request);
+  QEventLoop loop;
+  QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+  loop.exec();
+
+  const int status =
+      reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+  bool ok = reply->error() == QNetworkReply::NoError && status == 200;
+  if (!ok) {
+    QString reason;
+    if (reply->rawHeader("Server").startsWith("AirTunes"))
+      reason = "it is macOS AirPlay Receiver, not a translation server";
+    else if (reply->error() == QNetworkReply::OperationCanceledError ||
+             reply->error() == QNetworkReply::TimeoutError)
+      reason = "no answer in 5 s";
+    else
+      reason = reply->errorString();
+    m_lastError =
+        QString("Cannot use the translation server at %1 (%2). Start "
+                "LibreTranslate, for example 'libretranslate --port 5001', "
+                "or select the Whisper method, or turn off Translation.")
+            .arg(m_endpoint, reason);
+  }
   reply->deleteLater();
   return ok;
 }

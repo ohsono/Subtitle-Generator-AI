@@ -283,6 +283,17 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     m_translateToggle->setObjectName("translateToggle");
     cl->addLayout(formRow(card, "Enable:", m_translateToggle, false));
 
+    m_methodCombo = new QComboBox(card);
+    m_methodCombo->setObjectName("methodCombo");
+    m_methodCombo->addItem("LibreTranslate server", "libretranslate");
+    m_methodCombo->addItem("Whisper (speech to English)", "whisper");
+    m_methodCombo->setToolTip(
+        "LibreTranslate: the app sends the text of each cue to the server at "
+        "the API Endpoint. Any target language that the server has.\n"
+        "Whisper: a multilingual Whisper model translates the speech to "
+        "English. No server. Target English only.");
+    cl->addLayout(formRow(card, "Method:", m_methodCombo, true));
+
     m_srcLangCombo = new QComboBox(card);
     m_srcLangCombo->setObjectName("sourceLangCombo");
     for (const QString &lang : TranslationEngine::supportedLanguages())
@@ -303,8 +314,10 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     cl->addLayout(formRow(card, "API Endpoint:", m_endpointEdit, true));
 
     auto *hint = new QLabel(
-        "Requires a running LibreTranslate server for offline use, e.g. "
-        "libretranslate --port 5001 (port 5000 is taken by AirPlay on macOS).",
+        "LibreTranslate method: start a LibreTranslate server, e.g. "
+        "libretranslate --port 5001 (port 5000 is taken by AirPlay on macOS). "
+        "Whisper method: select a multilingual Whisper model (not .en) and "
+        "the target English. It needs no server.",
         card);
     hint->setStyleSheet("color:#6E6E6E; font-size:8pt;");
     hint->setWordWrap(true);
@@ -362,6 +375,9 @@ void SettingsPanel::restoreSettings() {
   m_parallelSpin->setValue(value(kParallel, m_parallelSpin->value()).toInt());
 
   m_translateToggle->setChecked(value(kTranslate, false).toBool());
+  const int method = m_methodCombo->findData(value(kTransMethod).toString());
+  if (method >= 0)
+    m_methodCombo->setCurrentIndex(method);
   const std::pair<QComboBox *, const char *> langs[] = {
       {m_srcLangCombo, kSourceLang}, {m_tgtLangCombo, kTargetLang}};
   for (const auto &[combo, key] : langs) {
@@ -393,6 +409,8 @@ void SettingsPanel::connectSaving() {
   connect(m_embedToggle, &ToggleSwitch::toggled, this, save(kEmbed));
   connect(m_parallelSpin, &QSpinBox::valueChanged, this, save(kParallel));
   connect(m_translateToggle, &ToggleSwitch::toggled, this, save(kTranslate));
+  connect(m_methodCombo, &QComboBox::currentIndexChanged, this,
+          [this, s = save(kTransMethod)] { s(m_methodCombo->currentData()); });
   connect(m_srcLangCombo, &QComboBox::currentTextChanged, this,
           save(kSourceLang));
   connect(m_tgtLangCombo, &QComboBox::currentTextChanged, this,
@@ -518,6 +536,10 @@ bool SettingsPanel::fastModeEnabled() const {
 }
 
 int SettingsPanel::parallelJobCount() const { return m_parallelSpin->value(); }
+
+QString SettingsPanel::translationMethod() const {
+  return m_methodCombo->currentData().toString();
+}
 
 QString SettingsPanel::translationEndpoint() const {
   return m_endpointEdit->text();

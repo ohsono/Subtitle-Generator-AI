@@ -13,6 +13,13 @@ public:
 
   void setEndpoint(const QString &url);
   void setApiKey(const QString &key);
+  // A request with no answer in this time fails. The default is 30 s.
+  void setTimeoutMs(int ms) { m_timeoutMs = ms; }
+
+  // Asks the server for its languages (GET /languages). Returns false with
+  // lastError() set if it does not answer. Use it before a long job, so a
+  // missing server shows at the start and not after the transcription.
+  bool checkServer();
 
   // Stops at the first failed request and returns false; segments already
   // translated keep their new text, the rest keep the original.
@@ -35,4 +42,5 @@ private:
   QString m_endpoint = "http://127.0.0.1:5001";
   QString m_apiKey;
   QString m_lastError;
+  int m_timeoutMs = 30000;
 };

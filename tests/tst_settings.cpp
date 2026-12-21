@@ -19,6 +19,7 @@ private slots:
   void modelSelectionSurvivesRestartAndRefresh();
   void missingModelIsNotSelected();
   void lastInputDirFallsBackToMovies();
+  void translationMethodSurvivesRestart();
 
 private:
   template <typename T> static T *find(SettingsPanel &p, const char *name) {
@@ -140,6 +141,17 @@ void TstSettings::lastInputDirFallsBackToMovies() {
   AppSettings::setLastInputDir("/no/such/folder/sga");
   QCOMPARE(AppSettings::lastInputDir(),
            QStandardPaths::writableLocation(QStandardPaths::MoviesLocation));
+}
+
+void TstSettings::translationMethodSurvivesRestart() {
+  {
+    SettingsPanel p;
+    QCOMPARE(p.translationMethod(), QString("libretranslate")); // Default.
+    QComboBox *m = find<QComboBox>(p, "methodCombo");
+    m->setCurrentIndex(m->findData("whisper"));
+  }
+  SettingsPanel q;
+  QCOMPARE(q.translationMethod(), QString("whisper"));
 }
 
 QTEST_MAIN(TstSettings)

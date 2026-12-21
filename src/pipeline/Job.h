@@ -15,6 +15,12 @@ enum class JobStatus {
   Cancelled
 };
 
+// How the job translates the subtitles when enableTranslation is true.
+enum class TranslationMethod {
+  LibreTranslate,   // Text of each cue to a LibreTranslate server.
+  WhisperToEnglish, // Whisper translates the speech to English. No server.
+};
+
 struct Job {
   int id = 0;
   QString inputPath;
@@ -26,6 +32,7 @@ struct Job {
   QString targetLanguage;
   bool enableTranslation = false;
   QString translationEndpoint;
+  TranslationMethod translationMethod = TranslationMethod::LibreTranslate;
   bool embedSubtitles = false;
   bool fastMode = false;
 

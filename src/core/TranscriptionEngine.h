@@ -18,8 +18,11 @@ public:
 
   bool loadModel(const QString &modelPath);
   // fastMode has no effect: transcribe.cpp has no beam-search setting.
+  // translateToEnglish: a multilingual Whisper model translates the speech
+  // to English text. Other models fail with a message.
   bool transcribe(const QString &wavPath, QList<TranscriptSegment> &outSegments,
-                  const QString &language = "auto", bool fastMode = false);
+                  const QString &language = "auto", bool fastMode = false,
+                  bool translateToEnglish = false);
   // Safe to call from another thread. The run stops at the next check.
   void cancel();
   // Also stop the run when this flag becomes true. The flag must outlive the
@@ -59,6 +62,7 @@ private:
   QString m_arch;
   QStringList m_languages; // Empty when the model does not list them.
   bool m_autoDetect = false;
+  bool m_supportsTranslate = false;
   int m_maxTimestampKind = 0;
   bool m_cpuOnly = false;
   std::atomic<bool> m_cancelled{false};

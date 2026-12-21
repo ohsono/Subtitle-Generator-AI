@@ -21,6 +21,7 @@ public:
     int status = 200;
     QJsonObject body;
     QByteArray serverHeader; // Empty: no Server header.
+    bool noReply = false;    // Send nothing, to test a timeout.
   };
   // Makes the reply for each request. The default adds "[<target>] " in
   // front of the text.
@@ -76,6 +77,8 @@ private:
     requests.append(req);
 
     const Reply rep = handler(req);
+    if (rep.noReply)
+      return;
     const QByteArray body = QJsonDocument(rep.body).toJson(QJsonDocument::Compact);
     QByteArray out = "HTTP/1.1 " + QByteArray::number(rep.status) +
                      (rep.status == 200 ? " OK" : " Error") + "\r\n";

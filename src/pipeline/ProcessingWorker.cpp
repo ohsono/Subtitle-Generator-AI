@@ -43,6 +43,32 @@ void ProcessingWorker::run() {
     return;
   }
 
+  // Check the translation settings before the long transcription, so a
+  // problem shows in a second and not after minutes of work.
+  const bool translate =
+      m_job.enableTranslation && !m_job.targetLanguage.isEmpty();
+  const bool whisperTranslate =
+      translate &&
+      m_job.translationMethod == TranslationMethod::WhisperToEnglish;
+  if (whisperTranslate && m_job.targetLanguage != "en") {
+    const QString msg =
+        "The Whisper method translates only to English. Select the target "
+        "language English, or select the LibreTranslate method in Settings.";
+    LOG_ERROR(QString("Job #%1: %2").arg(m_job.id).arg(msg));
+    emit failed(m_job.id, msg);
+    return;
+  }
+  if (translate && !whisperTranslate) {
+    TranslationEngine check;
+    if (!m_job.translationEndpoint.isEmpty())
+      check.setEndpoint(m_job.translationEndpoint);
+    if (!check.checkServer()) {
+      LOG_ERROR(QString("Job #%1: %2").arg(m_job.id).arg(check.lastError()));
+      emit failed(m_job.id, check.lastError());
+      return;
+    }
+  }
+
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))
     return;
@@ -73,7 +99,7 @@ void ProcessingWorker::run() {
       return;
     }
     if (!engine.transcribe(tempWav, segments, m_job.sourceLanguage,
-                           m_job.fastMode)) {
+                           m_job.fastMode, whisperTranslate)) {
       emit failed(m_job.id, engine.lastError().isEmpty()
                                 ? "Transcription failed"
                                 : engine.lastError());
@@ -89,7 +115,8 @@ void ProcessingWorker::run() {
   }
 
   QString translationError;
-  if (m_job.enableTranslation && !m_job.targetLanguage.isEmpty()) {
+  // The Whisper method translated during the transcription.
+  if (translate && !whisperTranslate) {
     emit progress(m_job.id, 86, "Translating");
     TranslationEngine translator;
     if (!m_job.translationEndpoint.isEmpty())

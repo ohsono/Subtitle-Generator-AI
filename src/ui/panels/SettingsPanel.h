@@ -22,6 +22,8 @@ public:
   bool fastModeEnabled() const;
   int parallelJobCount() const;
   QString translationEndpoint() const;
+  // "libretranslate" or "whisper".
+  QString translationMethod() const;
   void setModelPath(const QString &path);
 
   // Subtitle customizer
@@ -47,6 +49,7 @@ private:
   QComboBox *m_srcLangCombo;
   QComboBox *m_tgtLangCombo;
   ToggleSwitch *m_translateToggle;
+  QComboBox *m_methodCombo;
   ToggleSwitch *m_embedToggle;
   ToggleSwitch *m_fastModeToggle;
   QSpinBox *m_parallelSpin;

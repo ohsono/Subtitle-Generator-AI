@@ -124,6 +124,10 @@ private slots:
   void translationInJob();
   void translationFailureKeepsSrt();
   void hardSubtitlesOrClearError();
+  void whisperTranslatesToEnglish();
+  void whisperMethodNeedsWhisperModel();
+  void whisperMethodNeedsEnglishTarget();
+  void missingServerFailsBeforeTranscription();
 
 private:
   QString model(const char *file);
@@ -368,10 +372,12 @@ void TstPipeline::translationInJob() {
   const QList<Cue> cues = readSrt(job.outputSrtPath, &error);
   QVERIFY2(error.isEmpty(), qPrintable(error));
   QVERIFY(!cues.isEmpty());
-  QCOMPARE(server.requests.size(), cues.size()); // One request for each cue.
+  // First the server check, then one request for each cue.
+  QCOMPARE(server.requests.size(), cues.size() + 1);
+  QCOMPARE(server.requests[0].path, QByteArray("/languages"));
   for (const Cue &c : cues)
     QVERIFY2(c.lines.join(' ').startsWith("[es] "), qPrintable(c.lines.join(' ')));
-  QCOMPARE(server.requests[0].body.value("source").toString(), QString("en"));
+  QCOMPARE(server.requests[1].body.value("source").toString(), QString("en"));
 }
 
 void TstPipeline::translationFailureKeepsSrt() {
@@ -379,8 +385,11 @@ void TstPipeline::translationFailureKeepsSrt() {
   if (m.isEmpty())
     QSKIP("whisper-tiny model is missing");
   FakeTranslateServer server;
-  server.handler = [](const FakeTranslateServer::Request &) {
+  // The server answers the check at the start, then fails each request.
+  server.handler = [](const FakeTranslateServer::Request &r) {
     FakeTranslateServer::Reply rep;
+    if (r.path == "/languages")
+      return rep;
     rep.status = 500;
     rep.body["error"] = "server is down";
     return rep;
@@ -431,6 +440,93 @@ void TstPipeline::hardSubtitlesOrClearError() {
     QVERIFY(!QFile::exists(job.outputVideoPath));
     checkSrt(job.outputSrtPath, false);
   }
+}
+
+void TstPipeline::whisperTranslatesToEnglish() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.sourceLanguage = "auto";
+  job.enableTranslation = true;
+  job.targetLanguage = "en";
+  job.translationMethod = TranslationMethod::WhisperToEnglish;
+  job.translationEndpoint = "http://127.0.0.1:1"; // Must not be used.
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+  // The test audio is English, so the English output must hold the words.
+  checkSrt(job.outputSrtPath, false);
+}
+
+void TstPipeline::whisperMethodNeedsWhisperModel() {
+  const QString m = model(kNano);
+  if (m.isEmpty())
+    QSKIP("cohere-transcribe-2.0-nano model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "en";
+  job.translationMethod = TranslationMethod::WhisperToEnglish;
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  const QString result = r.result.value(job.id);
+  QVERIFY2(result.contains("cannot translate speech"), qPrintable(result));
+  QVERIFY(!QFile::exists(job.outputSrtPath));
+}
+
+void TstPipeline::whisperMethodNeedsEnglishTarget() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "es";
+  job.translationMethod = TranslationMethod::WhisperToEnglish;
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 10000);
+  const QString result = r.result.value(job.id);
+  QVERIFY2(result.contains("only to English"), qPrintable(result));
+  QVERIFY(!QFile::exists(job.outputSrtPath));
+}
+
+void TstPipeline::missingServerFailsBeforeTranscription() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  quint16 port = 0;
+  {
+    FakeTranslateServer closed; // Take a free port, then close it.
+    port = QUrl(closed.url()).port();
+  }
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "es";
+  job.translationEndpoint = QString("http://127.0.0.1:%1").arg(port);
+  q.enqueue(job);
+  QElapsedTimer t;
+  t.start();
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 10000);
+  const QString result = r.result.value(job.id);
+  QVERIFY2(result.contains("Cannot use the translation server"),
+           qPrintable(result));
+  QVERIFY(!QFile::exists(job.outputSrtPath)); // No transcription ran.
+  QVERIFY(t.elapsed() < 5000);
 }
 
 QTEST_GUILESS_MAIN(TstPipeline)
