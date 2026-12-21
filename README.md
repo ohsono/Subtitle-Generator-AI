@@ -118,9 +118,14 @@ git clone https://github.com/InboraStudio/Subtitle-Generator-AI.git
 cd Subtitle-Generator-AI
 ```
 
-`third_party/transcribe.cpp` is a gitlink without a `.gitmodules` entry, so
-`git submodule update` cannot fetch it. On macOS, `make` fetches it for you, and on
-Windows `build.bat` does. On Linux, fetch the pinned commit before you run CMake:
+`third_party/transcribe.cpp` is a git submodule, pinned at transcribe.cpp v0.6.0.
+On macOS, `make` fetches it for you, and on Windows `build.bat` does. On Linux,
+fetch it before you run CMake:
+```bash
+git submodule update --init
+```
+The fetch with `git submodule` needs no other step. The commands below also fetch
+the pinned commit, without the submodule configuration:
 ```bash
 COMMIT=$(git ls-tree HEAD third_party/transcribe.cpp | awk '{print $3}')
 rm -rf third_party/transcribe.cpp

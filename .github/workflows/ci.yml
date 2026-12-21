@@ -54,8 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # third_party/transcribe.cpp is a gitlink with no .gitmodules entry, so
-      # `submodules: true` cannot fetch it. Fetch the pinned commit instead.
+      # Fetch the pinned commit of third_party/transcribe.cpp, with depth 1.
+      # (.gitmodules also lets `submodules: true` fetch it.)
       - name: Fetch pinned transcribe.cpp
         shell: bash
         run: |

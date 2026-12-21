@@ -44,8 +44,8 @@ jobs:
           [[ "$GITHUB_REF_TYPE" == tag ]] || V="0.0.0-dev"
           echo "VERSION=$V" >> "$GITHUB_ENV"
 
-      # third_party/transcribe.cpp is a gitlink with no .gitmodules entry, so
-      # `submodules: true` can't fetch it. Pull the exact pinned commit instead.
+      # Pull the exact pinned commit of third_party/transcribe.cpp, with
+      # depth 1. (.gitmodules also lets `submodules: true` fetch it.)
       - name: Fetch pinned transcribe.cpp
         shell: bash
         run: |
