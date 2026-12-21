@@ -30,7 +30,15 @@ struct CueLimits {
   // and the font.
   std::function<double(const QString &)> textWidth;
   double maxLineWidth = 0;
+  // The maximum of lineUnits() for one line. It does not depend on a font,
+  // so the line also fits in a video player that uses a large font. 0 turns
+  // it off. The setting "Wrap text to fit the frame" sets it.
+  int maxLineUnits = 0;
 };
+
+// The width of a line in units: 2 for a CJK or Hangul character (a
+// full-width character), and 1 for other characters.
+int lineUnits(const QString &line);
 
 // Groups words into subtitle cues. A cue also ends after a word that ends a
 // sentence. Han, Hiragana and Katakana text is joined without spaces. A CJK

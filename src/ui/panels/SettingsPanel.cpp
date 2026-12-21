@@ -211,6 +211,16 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
         "Thickness of the text border shadow/outline in pixels.");
     cl->addLayout(formRow(card, "Outline Thickness:", m_outlineSpin, false));
 
+    m_wrapCheck = new QCheckBox("Wrap text to fit the frame", card);
+    m_wrapCheck->setObjectName("wrapTextCheck");
+    m_wrapCheck->setChecked(true);
+    m_wrapCheck->setStyleSheet("color:#B0B0B0; font-size:9pt;");
+    m_wrapCheck->setToolTip(
+        "Each line has a maximum of 42 Latin or 21 CJK characters, and each "
+        "subtitle has a maximum of 2 lines. The lines then fit the frame in a "
+        "video player, also with a large font.");
+    cl->addWidget(m_wrapCheck);
+
     vl->addWidget(card);
   }
 
@@ -362,6 +372,7 @@ void SettingsPanel::restoreSettings() {
   if (pos >= 0 && pos < m_alignCombo->count())
     m_alignCombo->setCurrentIndex(pos);
   m_outlineSpin->setValue(value(kOutline, m_outlineSpin->value()).toInt());
+  m_wrapCheck->setChecked(value(kWrapText, m_wrapCheck->isChecked()).toBool());
 
   const QString outDir = value(kOutputDir).toString();
   if (!outDir.isEmpty()) {
@@ -405,6 +416,7 @@ void SettingsPanel::connectSaving() {
   connect(m_fontSizeSpin, &QSpinBox::valueChanged, this, save(kFontSize));
   connect(m_alignCombo, &QComboBox::currentIndexChanged, this, save(kPosition));
   connect(m_outlineSpin, &QSpinBox::valueChanged, this, save(kOutline));
+  connect(m_wrapCheck, &QCheckBox::toggled, this, save(kWrapText));
   connect(m_outputDirEdit, &QLineEdit::textChanged, this, save(kOutputDir));
   connect(m_embedToggle, &ToggleSwitch::toggled, this, save(kEmbed));
   connect(m_parallelSpin, &QSpinBox::valueChanged, this, save(kParallel));
@@ -556,6 +568,8 @@ QString SettingsPanel::subtitleFontColor() const { return m_currentColorHex; }
 int SettingsPanel::subtitleOutlineThickness() const {
   return m_outlineSpin->value();
 }
+
+bool SettingsPanel::wrapTextEnabled() const { return m_wrapCheck->isChecked(); }
 
 int SettingsPanel::subtitleAlignment() const {
   switch (m_alignCombo->currentIndex()) {

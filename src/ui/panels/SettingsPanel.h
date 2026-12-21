@@ -1,5 +1,6 @@
 #pragma once
 #include "../widgets/ToggleSwitch.h"
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFontComboBox>
 #include <QLabel>
@@ -32,6 +33,7 @@ public:
   QString subtitleFontColor() const;
   int subtitleOutlineThickness() const;
   int subtitleAlignment() const;
+  bool wrapTextEnabled() const;
 
 signals:
   void settingsChanged();
@@ -61,6 +63,7 @@ private:
   QSpinBox *m_fontSizeSpin;
   QSpinBox *m_outlineSpin;
   QComboBox *m_alignCombo;
+  QCheckBox *m_wrapCheck;
   QPushButton *m_colorBtn;
   QString m_currentColorHex = "FFFFFF";
 

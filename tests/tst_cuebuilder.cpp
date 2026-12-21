@@ -350,6 +350,86 @@ private slots:
     QCOMPARE(cues.size(), 1);
     QVERIFY(!cues[0].text.contains('\n'));
   }
+
+  // The box "Wrap text to fit the frame": a CJK character is 2 units, and a
+  // line has a maximum of maxLineUnits.
+  void lineUnitsCountCjkAsTwo() {
+    QCOMPARE(lineUnits("abc"), 3);
+    QCOMPARE(lineUnits(QString::fromUtf8("今日は")), 6);
+    QCOMPARE(lineUnits(QString::fromUtf8("안녕")), 4); // Hangul is wide too.
+    QCOMPARE(lineUnits(QString::fromUtf8("OK、はい")), 2 + 2 + 4);
+  }
+
+  void lineUnitsWrapACjkCue() {
+    // 40 kana: 80 units, so 2 lines of at most 42 units.
+    CueLimits l;
+    l.maxLineUnits = 42;
+    const QString text = QString::fromUtf8("あいうえおかきくけこ").repeated(4);
+    const auto out = fitCues({{1, 0, 4000, text}}, l);
+    QCOMPARE(out.size(), 1);
+    const QStringList lines = out[0].text.split('\n');
+    QCOMPARE(lines.size(), 2);
+    for (const QString &line : lines)
+      QVERIFY2(lineUnits(line) <= 42, qPrintable(line));
+    QCOMPARE(flat(out), text);
+  }
+
+  void lineUnitsSplitALongCjkCue() {
+    CueLimits l;
+    l.maxLineUnits = 42;
+    const QString text = QString::fromUtf8(
+        "今日はとても良い天気です。午後は川の近くを散歩しました。図書館で本を読"
+        "みました。夜は家族と一緒に晩ご飯を食べました。");
+    const auto out = fitCues({{1, 0, 12000, text}}, l);
+    QVERIFY(out.size() >= 2);
+    QVERIFY(timesAreContinuous(out, 0, 12000));
+    for (const auto &c : out) {
+      const QStringList lines = c.text.split('\n');
+      QVERIFY(lines.size() <= 2);
+      for (const QString &line : lines)
+        QVERIFY2(lineUnits(line) <= 42, qPrintable(line));
+    }
+    QCOMPARE(flat(out), text);
+  }
+
+  void lineUnitsKeepALatinLine() {
+    // 42 Latin characters are 42 units: one line.
+    CueLimits l;
+    l.maxLineUnits = 42;
+    const QString text = "The weather today is sunny and warm, yes.";
+    QCOMPARE(text.size(), 41);
+    const auto out = fitCues({{1, 0, 3000, text}}, l);
+    QCOMPARE(out.size(), 1);
+    QCOMPARE(out[0].text, text);
+  }
+
+  void lineUnitsOffKeepsTheOldRule() {
+    // 40 kana fit maxLineChars (42), so without maxLineUnits: one line.
+    const QString text = QString::fromUtf8("あいうえおかきくけこ").repeated(4);
+    const auto out = fitCues({{1, 0, 4000, text}});
+    QCOMPARE(out.size(), 1);
+    QCOMPARE(out[0].text, text);
+  }
+
+  void buildCuesUsesLineUnits() {
+    // Cohere in ja mode gives one token for each character.
+    CueLimits l = splitOnly();
+    l.noSpaces = true;
+    l.maxLineUnits = 42;
+    const QString text = QString::fromUtf8("あいうえおかきくけこ").repeated(6);
+    QList<TimedWord> words;
+    for (int i = 0; i < text.size(); ++i)
+      words.append(w(i * 100, i * 100 + 90, text.mid(i, 1)));
+    const auto cues = buildCues(words, l);
+    QVERIFY(cues.size() >= 2);
+    for (const auto &c : cues) {
+      const QStringList lines = c.text.split('\n');
+      QVERIFY(lines.size() <= 2);
+      for (const QString &line : lines)
+        QVERIFY2(lineUnits(line) <= 42, qPrintable(line));
+    }
+    QCOMPARE(flat(cues), text);
+  }
 };
 
 QTEST_APPLESS_MAIN(TestCueBuilder)

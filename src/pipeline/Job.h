@@ -42,6 +42,9 @@ struct Job {
   QString fontColorHex = "FFFFFF";
   int outlineThickness = 2;
   int alignment = 2; // 2=BottomCenter
+  // Wrap each line to SubtitleLayout::frameLineUnits(), so that it fits
+  // the frame also in a video player with a large font.
+  bool wrapToFrame = true;
 
   JobStatus status = JobStatus::Queued;
   int progressPercent = 0;

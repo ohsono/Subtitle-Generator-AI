@@ -19,4 +19,8 @@ inline QSize fallbackVideoSize() { return {1920, 1080}; }
 CueLimits limitsForVideo(QSize videoSize, const QString &fontName,
                          int fontSize, int outline);
 
+// The maximum width of a line when "Wrap text to fit the frame" is on, in
+// lineUnits(): 42 Latin characters or 21 CJK characters.
+inline int frameLineUnits() { return 42; }
+
 } // namespace SubtitleLayout

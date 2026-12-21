@@ -4,6 +4,7 @@
 #include "core/TranscriptionEngine.h"
 #include "ui/AppSettings.h"
 #include "ui/panels/SettingsPanel.h"
+#include <QCheckBox>
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -20,6 +21,7 @@ private slots:
   void missingModelIsNotSelected();
   void lastInputDirFallsBackToMovies();
   void translationMethodSurvivesRestart();
+  void wrapTextIsOnAndSurvivesRestart();
 
 private:
   template <typename T> static T *find(SettingsPanel &p, const char *name) {
@@ -152,6 +154,17 @@ void TstSettings::translationMethodSurvivesRestart() {
   }
   SettingsPanel q;
   QCOMPARE(q.translationMethod(), QString("whisper"));
+}
+
+void TstSettings::wrapTextIsOnAndSurvivesRestart() {
+  {
+    SettingsPanel p;
+    QVERIFY(p.wrapTextEnabled()); // The default is on.
+    QTest::mouseClick(find<QCheckBox>(p, "wrapTextCheck"), Qt::LeftButton);
+    QVERIFY(!p.wrapTextEnabled());
+  }
+  SettingsPanel q;
+  QVERIFY(!q.wrapTextEnabled());
 }
 
 QTEST_MAIN(TstSettings)

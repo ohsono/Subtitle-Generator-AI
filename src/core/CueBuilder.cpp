@@ -45,10 +45,20 @@ QString separator(const QString &text, const QString &next) {
   return QStringLiteral(" ");
 }
 
-// True if one line of text fits the limits: maxLineChars and, when it is
-// set, maxLineWidth.
+// Hangul syllables and jamo. They are full-width, but Korean puts spaces
+// between words, so isCjk() does not include them.
+bool isHangul(QChar c) {
+  const ushort u = c.unicode();
+  return (u >= 0x1100 && u <= 0x11FF) || (u >= 0x3130 && u <= 0x318F) ||
+         (u >= 0xAC00 && u <= 0xD7AF);
+}
+
+// True if one line of text fits the limits: maxLineChars and, when they are
+// set, maxLineUnits and maxLineWidth.
 bool lineFits(const QString &line, const CueLimits &l) {
   if (line.size() > l.maxLineChars)
+    return false;
+  if (l.maxLineUnits > 0 && lineUnits(line) > l.maxLineUnits)
     return false;
   return !l.textWidth || l.textWidth(line) <= l.maxLineWidth;
 }
@@ -169,6 +179,13 @@ bool withinSize(const QString &text, qint64 startMs, qint64 endMs,
 }
 
 } // namespace
+
+int lineUnits(const QString &line) {
+  int units = 0;
+  for (QChar c : line)
+    units += isCjk(c) || isHangul(c) ? 2 : 1;
+  return units;
+}
 
 QList<TranscriptSegment> buildCues(const QList<TimedWord> &input,
                                    const CueLimits &limits) {
