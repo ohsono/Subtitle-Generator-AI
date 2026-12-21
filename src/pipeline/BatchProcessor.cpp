@@ -13,23 +13,56 @@ void BatchProcessor::start(int parallelCount) {
   m_parallelCount = parallelCount;
   m_pool.setMaxThreadCount(parallelCount);
   m_running = true;
-  m_cancelFlag = std::make_shared<std::atomic<bool>>(false);
+  setPaused(false); // A new batch does not start as paused.
   dispatchNext();
 }
 
-void BatchProcessor::pause() { m_queue->pause(); }
+void BatchProcessor::setPaused(bool paused) {
+  if (m_queue->isPaused() == paused)
+    return;
+  if (paused)
+    m_queue->pause();
+  else
+    m_queue->resume();
+  emit pausedChanged(paused);
+}
+
+void BatchProcessor::pause() {
+  if (m_running)
+    setPaused(true);
+}
 
 void BatchProcessor::resume() {
-  m_queue->resume();
+  setPaused(false);
   if (m_running)
     dispatchNext();
 }
 
 void BatchProcessor::cancel() {
-  m_running = false;
-  m_cancelFlag->store(true); // Stops the jobs that run now.
-  m_queue->cancelAll();
+  for (int id : m_queue->takeAllQueued())
+    emit jobCancelled(id);
+  for (const auto &flag : std::as_const(m_cancelFlags))
+    flag->store(true); // The workers stop at their next check.
+  setPaused(false);
   emit processingCancelled();
+  // When no job runs, this ends the batch now. Otherwise the last worker
+  // that stops ends it.
+  QMetaObject::invokeMethod(this, "dispatchNext", Qt::QueuedConnection);
+}
+
+void BatchProcessor::cancelJob(int jobId) {
+  if (m_queue->removeQueued(jobId)) {
+    emit jobCancelled(jobId);
+    QMetaObject::invokeMethod(this, "dispatchNext", Qt::QueuedConnection);
+    return;
+  }
+  if (auto flag = m_cancelFlags.value(jobId))
+    flag->store(true);
+}
+
+bool BatchProcessor::takeCancelFlag(int jobId) {
+  const auto flag = m_cancelFlags.take(jobId);
+  return flag && flag->load();
 }
 
 void BatchProcessor::setParallelCount(int count) {
@@ -38,6 +71,7 @@ void BatchProcessor::setParallelCount(int count) {
 }
 
 bool BatchProcessor::isRunning() const { return m_running; }
+bool BatchProcessor::isPaused() const { return m_queue->isPaused(); }
 int BatchProcessor::activeJobCount() const {
   return m_activeCount.loadAcquire();
 }
@@ -54,7 +88,9 @@ void BatchProcessor::dispatchNext() {
     }
 
     m_activeCount.fetchAndAddOrdered(1);
-    ProcessingWorker *worker = new ProcessingWorker(job, m_cancelFlag);
+    auto flag = std::make_shared<std::atomic<bool>>(false);
+    m_cancelFlags.insert(job.id, flag);
+    ProcessingWorker *worker = new ProcessingWorker(job, flag);
     worker->setAutoDelete(true);
 
     connect(worker, &ProcessingWorker::progress, this,
@@ -62,6 +98,7 @@ void BatchProcessor::dispatchNext() {
     connect(
         worker, &ProcessingWorker::finished, this,
         [this](int id, const QString &out) {
+          m_cancelFlags.remove(id);
           m_activeCount.fetchAndSubOrdered(1);
           emit jobFinished(id, out);
           QMetaObject::invokeMethod(this, "dispatchNext", Qt::QueuedConnection);
@@ -70,8 +107,12 @@ void BatchProcessor::dispatchNext() {
     connect(
         worker, &ProcessingWorker::failed, this,
         [this](int id, const QString &err) {
+          const bool stopped = takeCancelFlag(id);
           m_activeCount.fetchAndSubOrdered(1);
-          emit jobFailed(id, err);
+          if (stopped)
+            emit jobCancelled(id);
+          else
+            emit jobFailed(id, err);
           QMetaObject::invokeMethod(this, "dispatchNext", Qt::QueuedConnection);
         },
         Qt::QueuedConnection);

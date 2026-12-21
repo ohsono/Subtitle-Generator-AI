@@ -96,6 +96,19 @@ JobListItem::JobListItem(const Job &job, QWidget *parent)
   vr->addWidget(m_stageLabel);
 
   hl->addWidget(right);
+
+  m_stopBtn = new QPushButton(QString::fromUtf8("\u2715"), this);
+  m_stopBtn->setFixedSize(22, 22);
+  m_stopBtn->setCursor(Qt::PointingHandCursor);
+  m_stopBtn->setToolTip("Stop this job");
+  m_stopBtn->setStyleSheet(
+      "QPushButton { color:#707070; background:transparent; border:none; "
+      "font-size:9pt; }"
+      "QPushButton:hover { color:#E05050; }"
+      "QPushButton:disabled { color:#3A3A3A; }");
+  connect(m_stopBtn, &QPushButton::clicked, this,
+          [this] { emit stopRequested(m_jobId); });
+  hl->addWidget(m_stopBtn);
 }
 
 void JobListItem::updateProgress(int percent, const QString &stage) {
@@ -112,6 +125,21 @@ void JobListItem::setStatus(JobStatus status) {
     m_bar->setValue(100);
   if (status == JobStatus::Failed)
     m_bar->setValue(0);
+  if (status == JobStatus::Cancelled) {
+    m_stageLabel->setText("Stopped by user");
+    m_stageLabel->setStyleSheet("color:#606060; font-size:7pt;");
+  }
+  // A job that ended cannot stop again.
+  const bool ended = status == JobStatus::Completed ||
+                     status == JobStatus::Failed ||
+                     status == JobStatus::Cancelled;
+  m_stopBtn->setVisible(!ended);
+}
+
+void JobListItem::setStopping() {
+  m_stopBtn->setEnabled(false);
+  m_stageLabel->setText("Stopping...");
+  m_stageLabel->setStyleSheet("color:#808080; font-size:7pt;");
 }
 
 void JobListItem::setError(const QString &error) {
@@ -143,6 +171,8 @@ JobListWidget::JobListWidget(QWidget *parent) : QWidget(parent) {
 }
 
 void JobListWidget::addJob(const Job &job) {
+  if (m_widgetMap.contains(job.id))
+    return;
   auto *item = new QListWidgetItem(m_list);
   auto *widget = new JobListItem(job, m_list);
   item->setSizeHint(widget->sizeHint());
@@ -150,6 +180,8 @@ void JobListWidget::addJob(const Job &job) {
   m_list->setItemWidget(item, widget);
   m_itemMap[job.id] = item;
   m_widgetMap[job.id] = widget;
+  connect(widget, &JobListItem::stopRequested, this,
+          &JobListWidget::stopJobRequested);
 }
 
 void JobListWidget::updateJobProgress(int jobId, int percent,
@@ -166,6 +198,15 @@ void JobListWidget::updateJobStatus(int jobId, JobStatus status) {
 void JobListWidget::setJobError(int jobId, const QString &error) {
   if (m_widgetMap.contains(jobId))
     m_widgetMap[jobId]->setError(error);
+}
+
+void JobListWidget::setJobStopping(int jobId) {
+  if (m_widgetMap.contains(jobId))
+    m_widgetMap[jobId]->setStopping();
+}
+
+bool JobListWidget::hasJob(int jobId) const {
+  return m_widgetMap.contains(jobId);
 }
 
 void JobListWidget::clearAll() {

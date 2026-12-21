@@ -103,6 +103,12 @@ void ProcessingWorker::run() {
       translationError = translator.lastError();
   }
 
+  if (cancelled()) {
+    QFile::remove(tempWav);
+    emit failed(m_job.id, "Cancelled");
+    return;
+  }
+
   emit progress(m_job.id, 88, "Writing SRT");
   {
     SubtitleWriter writer;

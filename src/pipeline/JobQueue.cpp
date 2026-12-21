@@ -12,11 +12,10 @@ void JobQueue::enqueue(const Job &job) {
 }
 
 bool JobQueue::dequeue(Job &job) {
+  // BatchProcessor calls this on the UI thread, so it must not wait. A wait
+  // here froze the app, because resume() also needs the UI thread.
   QMutexLocker lock(&m_mutex);
-  while (m_paused && !m_cancelled)
-    m_notPaused.wait(&m_mutex);
-
-  if (m_cancelled || m_queue.empty())
+  if (m_paused || m_queue.empty())
     return false;
 
   job = m_queue.front();
@@ -33,16 +32,28 @@ void JobQueue::pause() {
 void JobQueue::resume() {
   QMutexLocker lock(&m_mutex);
   m_paused = false;
-  m_notPaused.wakeAll();
 }
 
-void JobQueue::cancelAll() {
+bool JobQueue::removeQueued(int jobId) {
   QMutexLocker lock(&m_mutex);
-  m_cancelled = true;
-  m_paused = false;
+  for (auto it = m_queue.begin(); it != m_queue.end(); ++it) {
+    if (it->id == jobId) {
+      m_queue.erase(it);
+      emit sizeChanged(static_cast<int>(m_queue.size()));
+      return true;
+    }
+  }
+  return false;
+}
+
+QList<int> JobQueue::takeAllQueued() {
+  QMutexLocker lock(&m_mutex);
+  QList<int> ids;
+  for (const Job &j : m_queue)
+    ids.append(j.id);
   m_queue.clear();
-  m_notPaused.wakeAll();
   emit sizeChanged(0);
+  return ids;
 }
 
 int JobQueue::size() const {

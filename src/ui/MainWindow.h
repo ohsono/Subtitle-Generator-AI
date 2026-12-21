@@ -30,7 +30,10 @@ private slots:
   void onTabSelected(int index);
   void onStartProcessing();
   void onPauseProcessing();
+  void onResumeProcessing();
   void onCancelProcessing();
+  void onCancelJob(int id);
+  void onJobCancelled(int id);
   void onJobStarted(int id, const QString &path);
   void onJobProgress(int id, int percent, const QString &stage);
   void onJobFinished(int id, const QString &out);

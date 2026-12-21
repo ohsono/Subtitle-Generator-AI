@@ -67,20 +67,83 @@ ProgressPanel::ProgressPanel(QWidget *parent) : QWidget(parent) {
   m_overallBar->setTextVisible(false);
   vl->addWidget(m_overallBar);
 
+  auto *queueHeader = new QHBoxLayout();
+  queueHeader->setSpacing(6);
   auto *queueTitle = new QLabel("Job Queue", this);
   queueTitle->setStyleSheet(
       "color:#808080; font-size:7.5pt; letter-spacing:0.5px; font-weight:600;");
-  vl->addWidget(queueTitle);
+  queueHeader->addWidget(queueTitle);
+  queueHeader->addStretch();
+
+  m_pauseBtn = new QPushButton("Pause", this);
+  m_pauseBtn->setObjectName("secondaryBtn");
+  m_pauseBtn->setToolTip(
+      "Start no new job. The jobs that run now continue to the end.");
+  connect(m_pauseBtn, &QPushButton::clicked, this, [this] {
+    if (m_paused)
+      emit resumeRequested();
+    else
+      emit pauseRequested();
+  });
+  queueHeader->addWidget(m_pauseBtn);
+
+  m_stopAllBtn = new QPushButton("Stop All", this);
+  m_stopAllBtn->setObjectName("dangerBtn");
+  m_stopAllBtn->setToolTip(
+      "Stop the jobs that run now and remove the jobs that wait.");
+  connect(m_stopAllBtn, &QPushButton::clicked, this,
+          &ProgressPanel::stopAllRequested);
+  queueHeader->addWidget(m_stopAllBtn);
+  vl->addLayout(queueHeader);
 
   m_jobList = new JobListWidget(this);
+  connect(m_jobList, &JobListWidget::stopJobRequested, this, [this](int id) {
+    m_jobList->setJobStopping(id);
+    emit stopJobRequested(id);
+  });
   vl->addWidget(m_jobList, 1);
+
+  setBatchActive(false);
+}
+
+void ProgressPanel::addQueuedJob(const Job &job) {
+  m_jobList->addJob(job);
+  m_jobList->updateJobStatus(job.id, JobStatus::Queued);
+}
+
+void ProgressPanel::setBatchActive(bool active) {
+  m_pauseBtn->setEnabled(active);
+  m_stopAllBtn->setEnabled(active);
+  if (!active)
+    onPausedChanged(false);
+}
+
+void ProgressPanel::onPausedChanged(bool paused) {
+  m_paused = paused;
+  m_pauseBtn->setText(paused ? "Resume" : "Pause");
+  m_pauseBtn->setToolTip(
+      paused ? "Start the next jobs in the queue."
+             : "Start no new job. The jobs that run now continue to the end.");
+  if (paused) {
+    m_overallLabel->setText(
+        "Paused. The jobs that run now continue to the end.");
+    m_overallLabel->setStyleSheet("color:#E0A030; font-size:8pt;");
+    m_overallLabel->setToolTip(QString());
+  } else if (m_pauseBtn->isEnabled()) {
+    m_overallLabel->setText(QString("Processing %1 file%2...")
+                                .arg(m_totalJobs)
+                                .arg(m_totalJobs == 1 ? "" : "s"));
+    m_overallLabel->setStyleSheet("color:#505050; font-size:8pt;");
+  }
 }
 
 void ProgressPanel::reset() {
   m_totalJobs = 0;
   m_completedJobs = 0;
   m_failedJobs = 0;
+  m_cancelledJobs = 0;
   m_activePercent.clear();
+  setBatchActive(false);
   m_overallCircle->setValue(0);
   m_overallBar->setValue(0);
   m_overallLabel->setText("No jobs queued");
@@ -97,6 +160,7 @@ void ProgressPanel::setTotalJobs(int count) {
   m_totalJobs = count;
   m_completedJobs = 0;
   m_failedJobs = 0;
+  m_cancelledJobs = 0;
   m_activePercent.clear();
   m_jobTimer.restart();
   m_overallLabel->setText(
@@ -108,13 +172,15 @@ void ProgressPanel::setTotalJobs(int count) {
 }
 
 void ProgressPanel::onJobStarted(int jobId, const QString &filePath) {
-  Job j;
-  j.id = jobId;
-  j.inputPath = filePath;
-  m_jobList->addJob(j);
+  if (!m_jobList->hasJob(jobId)) {
+    Job j;
+    j.id = jobId;
+    j.inputPath = filePath;
+    m_jobList->addJob(j);
+  }
   m_jobList->updateJobStatus(jobId, JobStatus::Extracting);
-  m_activeLabel->setText(
-      QString::number(m_jobList->jobCount() - m_completedJobs - m_failedJobs));
+  m_activePercent[jobId] = 0;
+  m_activeLabel->setText(QString::number(m_activePercent.size()));
 }
 
 void ProgressPanel::onJobProgress(int jobId, int percent,
@@ -148,10 +214,21 @@ void ProgressPanel::onJobFailed(int jobId, const QString &error) {
   updateOverallProgress();
 }
 
+void ProgressPanel::onJobCancelled(int jobId) {
+  m_cancelledJobs++;
+  m_activePercent.remove(jobId);
+  m_jobList->updateJobStatus(jobId, JobStatus::Cancelled);
+  updateOverallProgress();
+}
+
 void ProgressPanel::onAllComplete() {
-  m_overallLabel->setText(QString("All done - %1 completed, %2 failed")
-                              .arg(m_completedJobs)
-                              .arg(m_failedJobs));
+  setBatchActive(false);
+  QString summary = QString("All done - %1 completed, %2 failed")
+                        .arg(m_completedJobs)
+                        .arg(m_failedJobs);
+  if (m_cancelledJobs > 0)
+    summary += QString(", %1 stopped").arg(m_cancelledJobs);
+  m_overallLabel->setText(summary);
   m_overallLabel->setStyleSheet(
       m_failedJobs > 0 ? "color:#E0A030; font-size:8pt;"
                        : "color:#4CAF50; font-size:8pt;");
@@ -162,9 +239,11 @@ void ProgressPanel::onAllComplete() {
 }
 
 void ProgressPanel::updateOverallProgress() {
-  int done = m_completedJobs + m_failedJobs;
+  // A stopped job counts as done: no more work for it remains.
+  int done = m_completedJobs + m_failedJobs + m_cancelledJobs;
   m_completedLabel->setText(QString::number(m_completedJobs));
   m_failedLabel->setText(QString::number(m_failedJobs));
+  m_activeLabel->setText(QString::number(m_activePercent.size()));
 
   if (m_totalJobs <= 0)
     return;

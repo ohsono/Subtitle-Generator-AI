@@ -203,6 +203,21 @@ void MainWindow::setupConnections() {
           &ProgressPanel::onJobFailed);
   connect(m_processor, &BatchProcessor::allJobsCompleted, m_progressPanel,
           &ProgressPanel::onAllComplete);
+  connect(m_processor, &BatchProcessor::jobCancelled, m_progressPanel,
+          &ProgressPanel::onJobCancelled);
+  connect(m_processor, &BatchProcessor::jobCancelled, this,
+          &MainWindow::onJobCancelled);
+  connect(m_processor, &BatchProcessor::pausedChanged, m_progressPanel,
+          &ProgressPanel::onPausedChanged);
+
+  connect(m_progressPanel, &ProgressPanel::pauseRequested, this,
+          &MainWindow::onPauseProcessing);
+  connect(m_progressPanel, &ProgressPanel::resumeRequested, this,
+          &MainWindow::onResumeProcessing);
+  connect(m_progressPanel, &ProgressPanel::stopAllRequested, this,
+          &MainWindow::onCancelProcessing);
+  connect(m_progressPanel, &ProgressPanel::stopJobRequested, this,
+          &MainWindow::onCancelJob);
 }
 
 void MainWindow::onTabSelected(int index) {
@@ -246,8 +261,10 @@ void MainWindow::onStartProcessing() {
   for (Job &j : jobs) {
     j.translationEndpoint = endpoint;
     m_queue->enqueue(j);
+    m_progressPanel->addQueuedJob(j);
   }
 
+  m_progressPanel->setBatchActive(true);
   m_processor->start(parallel);
   m_sidebar->setActiveTab(2);
   m_stack->setCurrentIndex(2);
@@ -261,8 +278,29 @@ void MainWindow::onStartProcessing() {
                .arg(parallel));
 }
 
-void MainWindow::onPauseProcessing() { m_processor->pause(); }
-void MainWindow::onCancelProcessing() { m_processor->cancel(); }
+void MainWindow::onPauseProcessing() {
+  LOG_INFO("Paused: no new job starts until you click Resume");
+  m_processor->pause();
+}
+
+void MainWindow::onResumeProcessing() {
+  LOG_INFO("Resumed");
+  m_processor->resume();
+}
+
+void MainWindow::onCancelProcessing() {
+  LOG_INFO("Stop All: stopping the batch");
+  m_processor->cancel();
+}
+
+void MainWindow::onCancelJob(int id) {
+  LOG_INFO(QString("Job #%1: stop requested").arg(id));
+  m_processor->cancelJob(id);
+}
+
+void MainWindow::onJobCancelled(int id) {
+  LOG_INFO(QString("Job #%1 stopped").arg(id));
+}
 
 void MainWindow::onJobStarted(int id, const QString &path) {
   LOG_INFO(
