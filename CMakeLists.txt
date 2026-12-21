@@ -194,13 +194,53 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/models/" DESTINATION models)
 if(SGA_BUILD_TESTS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     enable_testing()
-    add_executable(tst_cuebuilder
-        tests/tst_cuebuilder.cpp
-        src/core/CueBuilder.cpp
-    )
-    target_include_directories(tst_cuebuilder PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(tst_cuebuilder PRIVATE Qt6::Core Qt6::Test)
-    set_target_properties(tst_cuebuilder PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
-    add_test(NAME tst_cuebuilder COMMAND tst_cuebuilder)
+
+    # sga_add_test(<name> LABEL <unit|pipeline> SOURCES ... LIBS ...)
+    # Label "unit" needs no model. Label "pipeline" needs the models and the
+    # audio that tests/tst_pipeline.cpp names, and skips without them.
+    function(sga_add_test name)
+        cmake_parse_arguments(T "" "LABEL" "SOURCES;LIBS" ${ARGN})
+        add_executable(${name} tests/${name}.cpp ${T_SOURCES})
+        target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_link_libraries(${name} PRIVATE Qt6::Core Qt6::Test ${T_LIBS})
+        set_target_properties(${name} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
+        add_test(NAME ${name} COMMAND ${name})
+        set_tests_properties(${name} PROPERTIES LABELS ${T_LABEL})
+    endfunction()
+
+    sga_add_test(tst_cuebuilder LABEL unit
+        SOURCES src/core/CueBuilder.cpp)
+    sga_add_test(tst_jobqueue LABEL unit
+        SOURCES src/pipeline/JobQueue.cpp src/pipeline/JobQueue.h)
+    sga_add_test(tst_translation LABEL unit
+        SOURCES src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                tests/FakeTranslateServer.h
+        LIBS Qt6::Network)
+    sga_add_test(tst_progresspanel LABEL unit
+        SOURCES src/ui/panels/ProgressPanel.cpp src/ui/panels/ProgressPanel.h
+                src/ui/widgets/JobListWidget.cpp src/ui/widgets/JobListWidget.h
+                src/ui/widgets/CircularProgressWidget.cpp
+                src/ui/widgets/CircularProgressWidget.h
+        LIBS Qt6::Widgets)
+    # The offscreen platform needs no screen, so the test runs on CI.
+    set_tests_properties(tst_progresspanel PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    sga_add_test(tst_pipeline LABEL pipeline
+        SOURCES src/pipeline/BatchProcessor.cpp src/pipeline/BatchProcessor.h
+                src/pipeline/JobQueue.cpp src/pipeline/JobQueue.h
+                src/pipeline/ProcessingWorker.cpp
+                src/pipeline/ProcessingWorker.h
+                src/core/AudioExtractor.cpp src/core/AudioExtractor.h
+                src/core/FfmpegLocator.cpp
+                src/core/TranscriptionEngine.cpp
+                src/core/TranscriptionEngine.h
+                src/core/CueBuilder.cpp
+                src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/SubtitleWriter.cpp src/core/SubtitleWriter.h
+                src/core/VideoEmbedder.cpp src/core/VideoEmbedder.h
+                src/logging/Logger.cpp src/logging/Logger.h
+                tests/FakeTranslateServer.h
+        LIBS Qt6::Network transcribe)
+    set_tests_properties(tst_pipeline PROPERTIES TIMEOUT 1800)
 endif()

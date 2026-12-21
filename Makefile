@@ -3,7 +3,8 @@
 #     make deps      # brew install cmake ninja qt ffmpeg
 #     make           # fetch transcribe.cpp, configure and build
 #     make run
-#     make test      # build and run the unit tests
+#     make test      # build and run the unit tests (no model necessary)
+#     make test-pipeline  # real jobs with the downloaded models (slow)
 #
 # Builds natively for the machine's CPU even when invoked from a Rosetta
 # terminal, so Apple Silicon gets an arm64 binary with Metal acceleration.
@@ -47,7 +48,7 @@ CMAKE := $(RUN) $(BREW_PREFIX)/bin/cmake
 
 APP := $(BUILD_DIR)/bin/SubtitleGeneratorAI
 
-.PHONY: all help deps transcribe configure build test run doctor clean distclean
+.PHONY: all help deps transcribe configure build test test-pipeline run doctor clean distclean
 
 all: build
 
@@ -58,6 +59,7 @@ help:
 	@echo "  configure  Run CMake ($(BUILD_TYPE), $(ARCH)) into $(BUILD_DIR)/"
 	@echo "  build      Build the app (default target)"
 	@echo "  test       Build and run the unit tests"
+	@echo "  test-pipeline  Run real jobs with the models in $(MODELS_DIR)"
 	@echo "  run        Build and launch the app"
 	@echo "  doctor     Show the detected toolchain"
 	@echo "  clean      Remove $(BUILD_DIR)/"
@@ -95,9 +97,20 @@ build: configure
 	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS)
 	@echo "Built $(APP) ($$(lipo -archs $(APP)))"
 
+UNIT_TESTS := tst_cuebuilder tst_jobqueue tst_translation tst_progresspanel
+MODELS_DIR ?= $(HOME)/Library/Application Support/SubtitleGeneratorAI/models
+TEST_AUDIO := $(BUILD_DIR)/tests/speech.aiff
+
 test: configure
-	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS) --target tst_cuebuilder
-	$(RUN) $(BREW_PREFIX)/bin/ctest --test-dir $(BUILD_DIR) --output-on-failure
+	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS) --target $(UNIT_TESTS)
+	$(RUN) $(BREW_PREFIX)/bin/ctest --test-dir $(BUILD_DIR) -L unit --output-on-failure
+
+# CI makes the audio with espeak-ng. Here the macOS 'say' command makes it.
+test-pipeline: configure
+	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS) --target tst_pipeline
+	say -f tests/data/speech.txt -o $(TEST_AUDIO)
+	SGA_TEST_MODEL_DIR="$(MODELS_DIR)" SGA_TEST_AUDIO="$(CURDIR)/$(TEST_AUDIO)" \
+	  $(RUN) $(BREW_PREFIX)/bin/ctest --test-dir $(BUILD_DIR) -L pipeline --output-on-failure
 
 run: build
 	$(RUN) ./$(APP)

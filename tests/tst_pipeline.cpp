@@ -1,0 +1,435 @@
+// Pipeline tests: real jobs through BatchProcessor and ProcessingWorker, with
+// real models and ffmpeg. Set these environment variables:
+//   SGA_TEST_MODEL_DIR  folder with whisper-tiny-Q8_0.gguf and
+//                       cohere-transcribe-2.0-nano-Q8_0.gguf
+//   SGA_TEST_AUDIO      a speech file of tests/data/speech.txt (CI makes it
+//                       with espeak-ng)
+// A test skips when its model or the audio is missing.
+#include "FakeTranslateServer.h"
+#include "core/FfmpegLocator.h"
+#include "pipeline/BatchProcessor.h"
+#include "pipeline/JobQueue.h"
+#include <QFile>
+#include <QFileInfo>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <QtTest>
+
+namespace {
+
+const char *kWhisperTiny = "whisper-tiny-Q8_0.gguf";
+const char *kNano = "cohere-transcribe-2.0-nano-Q8_0.gguf";
+// Words of tests/data/speech.txt. The espeak-ng voice is robotic, so a test
+// asks for only half of them.
+const QStringList kKeywords = {"morning", "weather", "sunny", "river",
+                               "football", "park",   "library", "evening",
+                               "city",    "listening"};
+const int kTimeoutMs = 300000;
+
+struct Cue {
+  qint64 startMs = 0, endMs = 0;
+  QStringList lines;
+};
+
+qint64 parseTime(const QString &t) {
+  // HH:MM:SS,mmm
+  const QStringList hms = t.left(8).split(':');
+  return ((hms[0].toLongLong() * 60 + hms[1].toLongLong()) * 60 +
+          hms[2].toLongLong()) * 1000 + t.mid(9, 3).toLongLong();
+}
+
+QList<Cue> readSrt(const QString &path, QString *error) {
+  QFile f(path);
+  if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    *error = "cannot open " + path;
+    return {};
+  }
+  static const QRegularExpression timeLine(
+      R"(^(\d\d:\d\d:\d\d,\d\d\d) --> (\d\d:\d\d:\d\d,\d\d\d)$)");
+  QList<Cue> cues;
+  const QStringList blocks = QString::fromUtf8(f.readAll())
+                                 .replace("\r\n", "\n")
+                                 .split("\n\n", Qt::SkipEmptyParts);
+  for (const QString &block : blocks) {
+    const QStringList lines = block.trimmed().split('\n');
+    if (lines.size() < 3) {
+      *error = "short block: " + block;
+      return {};
+    }
+    const auto m = timeLine.match(lines[1]);
+    if (!m.hasMatch()) {
+      *error = "bad time line: " + lines[1];
+      return {};
+    }
+    Cue c;
+    c.startMs = parseTime(m.captured(1));
+    c.endMs = parseTime(m.captured(2));
+    c.lines = lines.mid(2);
+    cues.append(c);
+  }
+  return cues;
+}
+
+QString allText(const QList<Cue> &cues) {
+  QString all;
+  for (const Cue &c : cues)
+    all += c.lines.join(' ').toLower() + ' ';
+  return all;
+}
+
+int keywordHits(const QList<Cue> &cues) {
+  const QString all = allText(cues);
+  int hits = 0;
+  for (const QString &k : kKeywords)
+    hits += all.contains(k) ? 1 : 0;
+  return hits;
+}
+
+// Records the signals of one BatchProcessor.
+struct Recorder {
+  QList<int> started;
+  QMap<int, QString> result; // "finished", "failed: ..." or "cancelled"
+  int completions = 0;
+
+  explicit Recorder(BatchProcessor &bp) {
+    QObject::connect(&bp, &BatchProcessor::jobStarted,
+                     [this](int id, const QString &) { started.append(id); });
+    QObject::connect(&bp, &BatchProcessor::jobFinished,
+                     [this](int id, const QString &) { result[id] = "finished"; });
+    QObject::connect(&bp, &BatchProcessor::jobFailed,
+                     [this](int id, const QString &e) { result[id] = "failed: " + e; });
+    QObject::connect(&bp, &BatchProcessor::jobCancelled,
+                     [this](int id) { result[id] = "cancelled"; });
+    QObject::connect(&bp, &BatchProcessor::allJobsCompleted,
+                     [this] { completions++; });
+  }
+};
+
+} // namespace
+
+// Job::s_idCounter comes from ProcessingWorker.cpp, which this test links.
+
+class TstPipeline : public QObject {
+  Q_OBJECT
+private slots:
+  void init();
+  void whisperTinyTranscribes();
+  void nanoTranscribesWithCueRules();
+  void stopRunningJob();
+  void stopQueuedJob();
+  void stopAllThenNewBatchRuns();
+  void pauseHoldsQueueUntilResume();
+  void stopAllWhilePaused();
+  void translationInJob();
+  void translationFailureKeepsSrt();
+  void hardSubtitlesOrClearError();
+
+private:
+  QString model(const char *file);
+  QString makeVideo();
+  QList<Job> makeJobs(int n, const QString &modelPath);
+  void checkSrt(const QString &path, bool cueRules);
+
+  QString m_audio;
+  QTemporaryDir m_out;
+};
+
+void TstPipeline::init() {
+  m_audio = qEnvironmentVariable("SGA_TEST_AUDIO");
+  if (m_audio.isEmpty() || !QFile::exists(m_audio))
+    QSKIP("SGA_TEST_AUDIO is not set or the file is missing");
+  QVERIFY(m_out.isValid());
+}
+
+QString TstPipeline::model(const char *file) {
+  const QString path =
+      qEnvironmentVariable("SGA_TEST_MODEL_DIR") + "/" + QString(file);
+  return QFile::exists(path) ? path : QString();
+}
+
+QList<Job> TstPipeline::makeJobs(int n, const QString &modelPath) {
+  QList<Job> jobs;
+  for (int i = 0; i < n; ++i) {
+    Job j;
+    j.inputPath = m_audio;
+    j.outputDirectory = m_out.path();
+    j.outputSrtPath = QString("%1/job_%2.srt").arg(m_out.path()).arg(j.id);
+    j.modelPath = modelPath;
+    j.sourceLanguage = "en";
+    jobs.append(j);
+  }
+  return jobs;
+}
+
+void TstPipeline::checkSrt(const QString &path, bool cueRules) {
+  QString error;
+  const QList<Cue> cues = readSrt(path, &error);
+  QVERIFY2(error.isEmpty(), qPrintable(error));
+  QVERIFY(!cues.isEmpty());
+  qint64 lastStart = -1;
+  for (const Cue &c : cues) {
+    QVERIFY2(c.startMs < c.endMs, qPrintable(c.lines.join(' ')));
+    QVERIFY2(c.startMs >= lastStart, "cue times are not in order");
+    lastStart = c.startMs;
+    if (cueRules) {
+      QVERIFY2(c.lines.size() <= 2, qPrintable(c.lines.join(" | ")));
+      for (const QString &line : c.lines)
+        QVERIFY2(line.size() <= 42, qPrintable(line));
+    }
+  }
+  const int hits = keywordHits(cues);
+  QVERIFY2(hits * 2 >= kKeywords.size(),
+           qPrintable(QString("only %1 of %2 keywords in: %3")
+                          .arg(hits)
+                          .arg(kKeywords.size())
+                          .arg(allText(cues))));
+}
+
+void TstPipeline::whisperTinyTranscribes() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(1, m);
+  q.enqueue(jobs[0]);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(jobs[0].id), QString("finished"));
+  // Whisper gives its own segments, so the cue line rules do not apply.
+  checkSrt(jobs[0].outputSrtPath, false);
+}
+
+void TstPipeline::nanoTranscribesWithCueRules() {
+  const QString m = model(kNano);
+  if (m.isEmpty())
+    QSKIP("cohere-transcribe-2.0-nano model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(1, m);
+  q.enqueue(jobs[0]);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(jobs[0].id), QString("finished"));
+  // Cohere gives words, and CueBuilder makes the cues.
+  checkSrt(jobs[0].outputSrtPath, true);
+}
+
+void TstPipeline::stopRunningJob() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(2, m);
+  const int first = jobs[0].id;
+  // jobStarted comes before the worker starts, so the stop is certain to
+  // arrive while the job runs.
+  QObject::connect(&bp, &BatchProcessor::jobStarted, &bp,
+                   [&bp, first](int id) { if (id == first) bp.cancelJob(id); });
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(first), QString("cancelled"));
+  QCOMPARE(r.result.value(jobs[1].id), QString("finished"));
+  QVERIFY(!QFile::exists(jobs[0].outputSrtPath));
+}
+
+void TstPipeline::stopQueuedJob() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(2, m);
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1);
+  bp.cancelJob(jobs[1].id); // Job 2 waits in the queue now.
+  QCOMPARE(r.result.value(jobs[1].id), QString("cancelled"));
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(jobs[0].id), QString("finished"));
+  QVERIFY(!r.started.contains(jobs[1].id));
+}
+
+void TstPipeline::stopAllThenNewBatchRuns() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(3, m);
+  auto conn = QObject::connect(&bp, &BatchProcessor::jobStarted, &bp,
+                               [&bp] { bp.cancel(); });
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QObject::disconnect(conn);
+  for (const Job &j : jobs)
+    QCOMPARE(r.result.value(j.id), QString("cancelled"));
+  QCOMPARE(r.started.size(), 1);
+
+  // The same queue and processor must run a new batch, as in the app.
+  const QList<Job> next = makeJobs(1, m);
+  q.enqueue(next[0]);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 2, kTimeoutMs);
+  QCOMPARE(r.result.value(next[0].id), QString("finished"));
+}
+
+void TstPipeline::pauseHoldsQueueUntilResume() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(2, m);
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1); // Job 1 starts now.
+  bp.pause();
+  QTRY_COMPARE_WITH_TIMEOUT(r.result.value(jobs[0].id), QString("finished"),
+                            kTimeoutMs);
+  // The old queue froze the UI thread here, so qWait did not return.
+  QTest::qWait(1000);
+  QVERIFY(!r.started.contains(jobs[1].id));
+  QCOMPARE(r.completions, 0);
+  bp.resume();
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(jobs[1].id), QString("finished"));
+}
+
+void TstPipeline::stopAllWhilePaused() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(2, m);
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1);
+  bp.pause();
+  QTRY_COMPARE_WITH_TIMEOUT(r.result.value(jobs[0].id), QString("finished"),
+                            kTimeoutMs);
+  bp.cancel(); // No job runs now, so the batch must end at once.
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 5000);
+  QCOMPARE(r.result.value(jobs[1].id), QString("cancelled"));
+  QVERIFY(!bp.isPaused());
+}
+
+QString TstPipeline::makeVideo() {
+  // Hard subtitles need a video stream, so put the test audio on a black
+  // picture.
+  const QString video = m_out.path() + "/video.mp4";
+  if (QFile::exists(video))
+    return video;
+  QProcess p;
+  p.setProcessChannelMode(QProcess::MergedChannels);
+  p.start(FfmpegLocator::ffmpegPath(),
+          {"-hide_banner", "-y", "-f", "lavfi", "-i",
+           "color=c=black:s=320x240:r=10", "-i", m_audio, "-shortest",
+           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", video});
+  if (!p.waitForFinished(120000) || p.exitCode() != 0) {
+    qWarning() << p.readAll();
+    return QString();
+  }
+  return video;
+}
+
+void TstPipeline::translationInJob() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  QVERIFY(server.isListening());
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "es";
+  job.translationEndpoint = server.url();
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+  QString error;
+  const QList<Cue> cues = readSrt(job.outputSrtPath, &error);
+  QVERIFY2(error.isEmpty(), qPrintable(error));
+  QVERIFY(!cues.isEmpty());
+  QCOMPARE(server.requests.size(), cues.size()); // One request for each cue.
+  for (const Cue &c : cues)
+    QVERIFY2(c.lines.join(' ').startsWith("[es] "), qPrintable(c.lines.join(' ')));
+  QCOMPARE(server.requests[0].body.value("source").toString(), QString("en"));
+}
+
+void TstPipeline::translationFailureKeepsSrt() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &) {
+    FakeTranslateServer::Reply rep;
+    rep.status = 500;
+    rep.body["error"] = "server is down";
+    return rep;
+  };
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "es";
+  job.translationEndpoint = server.url();
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  const QString result = r.result.value(job.id);
+  QVERIFY2(result.startsWith("failed: Translation failed"), qPrintable(result));
+  QVERIFY2(result.contains("server is down"), qPrintable(result));
+  // The untranslated subtitles stay.
+  checkSrt(job.outputSrtPath, false);
+}
+
+void TstPipeline::hardSubtitlesOrClearError() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  if (FfmpegLocator::hasSubtitlesFilter()) {
+    job.inputPath = makeVideo();
+    QVERIFY(!job.inputPath.isEmpty());
+  }
+  job.embedSubtitles = true;
+  job.outputVideoPath = m_out.path() + QString("/job_%1_subbed.mp4").arg(job.id);
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  const QString result = r.result.value(job.id);
+  if (FfmpegLocator::hasSubtitlesFilter()) {
+    QCOMPARE(result, QString("finished"));
+    QVERIFY(QFileInfo(job.outputVideoPath).size() > 0);
+  } else {
+    // Without libass, the job must fail at once with the hint. It must not
+    // show "finished".
+    QVERIFY2(result.contains("libass"), qPrintable(result));
+    QVERIFY(!QFile::exists(job.outputVideoPath));
+  }
+}
+
+QTEST_GUILESS_MAIN(TstPipeline)
+#include "tst_pipeline.moc"

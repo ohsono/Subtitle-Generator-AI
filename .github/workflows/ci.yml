@@ -1,0 +1,200 @@
+# Builds the app and runs the tests on each push and pull request.
+#
+#   unit      Linux, macOS arm64, macOS x64, Windows: build, then the tests
+#             with the label "unit" (no model necessary).
+#   pipeline  Linux, CPU only: real jobs with whisper-tiny and Cohere Nano on
+#             speech that espeak-ng makes from tests/data/speech.txt.
+#
+# release.yml makes the release packages. This workflow makes no package.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# A new push to the same branch stops the old run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The same settings as release.yml, plus the tests and ccache.
+  CMAKE_COMMON: >-
+    -DCMAKE_BUILD_TYPE=Release
+    -DGGML_NATIVE=OFF
+    -DBUILD_SHARED_LIBS=OFF
+    -DSGA_BUILD_TESTS=ON
+    -DCMAKE_C_COMPILER_LAUNCHER=ccache
+    -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+  CCACHE_MAXSIZE: 500M
+
+jobs:
+  unit:
+    name: unit (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux,       os: ubuntu-22.04,   kind: linux }
+          - { name: macOS-arm64, os: macos-14,       kind: mac }
+          - { name: macOS-x64,   os: macos-15-intel, kind: mac }
+          - { name: Windows,     os: windows-latest, kind: windows }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # third_party/transcribe.cpp is a gitlink with no .gitmodules entry, so
+      # `submodules: true` cannot fetch it. Fetch the pinned commit instead.
+      - name: Fetch pinned transcribe.cpp
+        shell: bash
+        run: |
+          COMMIT=$(git ls-tree HEAD third_party/transcribe.cpp | awk '{print $3}')
+          echo "transcribe.cpp @ $COMMIT"
+          rm -rf third_party/transcribe.cpp
+          git init -q third_party/transcribe.cpp
+          git -C third_party/transcribe.cpp remote add origin https://github.com/handy-computer/transcribe.cpp.git
+          git -C third_party/transcribe.cpp fetch -q --depth 1 origin "$COMMIT"
+          git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: ccache-${{ matrix.name }}-
+
+      - name: Install Qt (Linux/macOS)
+        if: matrix.kind != 'windows'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          cache: true
+
+      - name: Install tools (Linux)
+        if: matrix.kind == 'linux'
+        run: |
+          sudo apt-get update
+          # libegl1, libxkbcommon0 and libfontconfig1 are for the offscreen
+          # Qt platform that tst_progresspanel uses.
+          sudo apt-get install -y ninja-build ccache libgl1-mesa-dev \
+            libegl1 libxkbcommon0 libfontconfig1
+
+      - name: Install tools (macOS)
+        if: matrix.kind == 'mac'
+        run: brew install ninja ccache
+
+      - name: Set up MSYS2 (Windows)
+        if: matrix.kind == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-qt6-base
+
+      - name: Build and test (Linux/macOS)
+        if: matrix.kind != 'windows'
+        env:
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+        run: |
+          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake --build build -j
+          ccache -s
+          ctest --test-dir build -L unit --output-on-failure
+
+      - name: Build and test (Windows)
+        if: matrix.kind == 'windows'
+        shell: msys2 {0}
+        run: |
+          export CCACHE_DIR="$(cygpath -u "$GITHUB_WORKSPACE")/.ccache"
+          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake --build build -j
+          ccache -s
+          ctest --test-dir build -L unit --output-on-failure
+
+  pipeline:
+    name: pipeline (Linux, CPU)
+    runs-on: ubuntu-22.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      SGA_TEST_MODEL_DIR: ${{ github.workspace }}/.models
+      SGA_TEST_AUDIO: ${{ github.workspace }}/.models/speech.wav
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch pinned transcribe.cpp
+        run: |
+          COMMIT=$(git ls-tree HEAD third_party/transcribe.cpp | awk '{print $3}')
+          echo "transcribe.cpp @ $COMMIT"
+          rm -rf third_party/transcribe.cpp
+          git init -q third_party/transcribe.cpp
+          git -C third_party/transcribe.cpp remote add origin https://github.com/handy-computer/transcribe.cpp.git
+          git -C third_party/transcribe.cpp fetch -q --depth 1 origin "$COMMIT"
+          git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-pipeline-${{ github.sha }}
+          restore-keys: ccache-pipeline-
+
+      # Change the key when a model changes. The checksums below must match.
+      - name: Restore test models
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: .models/*.gguf
+          key: sga-models-v1-whisper-tiny-325b9c79-nano-2afb16bc
+
+      - name: Download test models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .models
+          HF=https://huggingface.co/handy-computer
+          curl -fsSL --retry 3 -o .models/whisper-tiny-Q8_0.gguf \
+            $HF/whisper-tiny-gguf/resolve/main/whisper-tiny-Q8_0.gguf
+          curl -fsSL --retry 3 -o .models/cohere-transcribe-2.0-nano-Q8_0.gguf \
+            $HF/cohere-transcribe-2.0-nano-gguf/resolve/main/cohere-transcribe-2.0-nano-Q8_0.gguf
+
+      # Check the files from the cache too, not only new downloads.
+      - name: Verify test models
+        working-directory: .models
+        run: |
+          sha256sum -c <<'EOF'
+          325b9c7997cd1eff81ef709d55766565e71be696130cc3a3d444713798706834  whisper-tiny-Q8_0.gguf
+          2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89  cohere-transcribe-2.0-nano-Q8_0.gguf
+          EOF
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          cache: true
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build ccache ffmpeg espeak-ng
+
+      - name: Make test audio
+        run: espeak-ng -v en-us -s 150 -f tests/data/speech.txt -w "$SGA_TEST_AUDIO"
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake --build build -j --target tst_pipeline
+          ccache -s
+
+      - name: Pipeline tests
+        run: ctest --test-dir build -L pipeline --output-on-failure
