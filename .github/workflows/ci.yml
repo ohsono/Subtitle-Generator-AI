@@ -36,12 +36,14 @@ jobs:
   unit:
     name: unit (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    # A job that hangs (for example in brew install) stops after 1 hour, not 6.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: Linux,       os: ubuntu-22.04,   kind: linux }
-          - { name: macOS-arm64, os: macos-14,       kind: mac }
+          - { name: macOS-arm64, os: macos-15,       kind: mac }
           - { name: macOS-x64,   os: macos-15-intel, kind: mac }
           - { name: Windows,     os: windows-latest, kind: windows }
 
@@ -80,12 +82,16 @@ jobs:
         run: |
           sudo apt-get update
           # libegl1, libxkbcommon0 and libfontconfig1 are for the offscreen
-          # Qt platform that tst_progresspanel uses.
+          # Qt platform that tst_progresspanel uses. tst_layout measures
+          # Japanese text, so it needs a font with Japanese glyphs.
           sudo apt-get install -y ninja-build ccache libgl1-mesa-dev \
-            libegl1 libxkbcommon0 libfontconfig1
+            libegl1 libxkbcommon0 libfontconfig1 fonts-noto-cjk
 
+      # Without auto update, brew installs only the two tools.
       - name: Install tools (macOS)
         if: matrix.kind == 'mac'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install ninja ccache
 
       - name: Set up MSYS2 (Windows)
@@ -124,6 +130,7 @@ jobs:
   pipeline:
     name: pipeline (Linux, CPU)
     runs-on: ubuntu-22.04
+    timeout-minutes: 60
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       SGA_TEST_MODEL_DIR: ${{ github.workspace }}/.models
@@ -186,9 +193,10 @@ jobs:
         run: |
           sudo apt-get update
           # The offscreen Qt platform (font metrics in tst_pipeline) needs
-          # libegl1, libxkbcommon0 and libfontconfig1.
+          # libegl1, libxkbcommon0 and libfontconfig1. fonts-noto-cjk gives
+          # Qt and libass the same font for Japanese text.
           sudo apt-get install -y ninja-build ccache ffmpeg espeak-ng \
-            libgl1-mesa-dev libegl1 libxkbcommon0 libfontconfig1
+            libgl1-mesa-dev libegl1 libxkbcommon0 libfontconfig1 fonts-noto-cjk
 
       - name: Make test audio
         run: espeak-ng -v en-us -s 150 -f tests/data/speech.txt -w "$SGA_TEST_AUDIO"
