@@ -81,6 +81,18 @@ $$P(Y|X) = \prod_{i=1}^{N} P(y_i | y_1, ..., y_{i-1}, X)$$
 > automatically from `PATH`, from the app's own `bin/` folder, and from the usual
 > per-platform install locations — no manual `PATH` editing needed.
 
+The app uses FFmpeg for two steps. Translation does not use FFmpeg.
+
+| Step | When | Why |
+| :--- | :--- | :--- |
+| Audio extraction (`ffprobe`, `ffmpeg`) | Each job | transcribe.cpp reads only raw 16 kHz audio. FFmpeg converts the video or audio file to a 16 kHz mono WAV. |
+| Burn-in of subtitles (`ffmpeg` with the `subtitles` filter) | Only when **Embed Subs** is on | FFmpeg draws the text into the video and encodes it again. This filter needs an FFmpeg with **libass**. |
+
+If FFmpeg has no libass, the job saves the SRT file, skips the burn-in, and shows
+a message. Homebrew `ffmpeg` has no libass. On macOS, run `brew install ffmpeg-full`:
+the app looks for it first, in `/opt/homebrew/opt/ffmpeg-full/bin`. Or turn off
+**Embed Subs** in Settings.
+
 ### GPU Acceleration (`-DGPU_BACKEND`)
 Inference runs on the CPU by default. Select a GPU backend at configure time:
 
@@ -182,7 +194,9 @@ make deps      # brew install cmake ninja qt ffmpeg
 **3. Build Execution**
 ```bash
 make           # fetches the pinned transcribe.cpp, configures and builds
-make test      # builds and runs the unit tests
+make test      # builds and runs the unit tests (no model necessary)
+make test-pipeline  # runs real jobs with your downloaded models (see below)
+make app       # builds build-app/bin/SubtitleGeneratorAI.app
 ```
 The `Makefile` always builds for the machine's native architecture (arm64 on Apple
 Silicon, even from a Rosetta terminal) and uses the matching Homebrew prefix, so an
@@ -199,6 +213,17 @@ Confirm Metal was picked up in the configure output:
 ```bash
 make run       # or ./build/bin/SubtitleGeneratorAI
 ```
+
+**5. App bundle (optional)**
+
+`make app` builds `build-app/bin/SubtitleGeneratorAI.app`. The bundle contains the
+Qt frameworks, so it runs on other Macs of the same CPU type without Homebrew Qt.
+It is signed ad-hoc and not notarized, so macOS asks for a confirmation at the
+first start on another Mac. FFmpeg is not in the bundle. `make clean` does not
+remove `build-app/`.
+
+> The macOS log is `~/Library/Logs/SubtitleGeneratorAI/app.log`. Linux and Windows
+> write `logs/app.log` next to the executable.
 
 > Models downloaded from the Model Manager are stored outside the build tree,
 > in `~/Library/Application Support/SubtitleGeneratorAI/models/`
@@ -242,6 +267,47 @@ Notes for Cohere Transcribe 2:
 
 > **Generation Mode** has no effect at this time, because transcribe.cpp has no
 > beam-search setting. For speed, select a smaller model.
+
+### Translation
+
+Turn on **Translation** in Settings, then select a **Method**:
+
+| Method | What translates | Server | Target language | Model |
+| :--- | :--- | :--- | :--- | :--- |
+| **LibreTranslate server** | The text of each cue, after the transcription | Yes | Each language that the server has | Any |
+| **Whisper (speech to English)** | Whisper translates the speech directly | No | English only | A multilingual Whisper model (not `.en`) |
+
+*   **LibreTranslate:** start the server before the job, for example
+    `libretranslate --port 5001 --load-only ja,en`, and set the **API Endpoint**.
+    Do not use port 5000 on macOS: AirPlay Receiver uses it. The job checks the
+    server before the transcription starts. If the server does not answer, the job
+    fails at once. A request with no answer in 30 s fails.
+*   **Whisper:** only Whisper gives timestamps when it translates. Canary and Granite
+    can also translate, but they give no timestamps, so they cannot make subtitles.
+    Cohere Transcribe 2 cannot translate.
+*   If the translation fails, the job keeps the untranslated SRT file.
+
+### Job queue and saved settings
+
+*   The **Job Queue** header has **Pause/Resume** and **Stop All**. Each job row has
+    a stop button. Pause starts no new job; the jobs that run continue to the end.
+    Stop All stops the running jobs and removes the queued jobs.
+*   The app remembers the last input folder, the output folder and all values on the
+    Settings page. Each change is saved at once, in the standard place of the OS
+    (macOS: a `.plist` file in `~/Library/Preferences`). If a saved folder or model
+    no longer exists, the app uses the default.
+
+### Tests and CI
+
+*   `make test` runs the unit tests: cue rules, job queue, translation (with a fake
+    LibreTranslate server), saved settings and the Job Queue buttons.
+*   `make test-pipeline` runs real jobs. It needs `whisper-tiny-Q8_0.gguf` and
+    `cohere-transcribe-2.0-nano-Q8_0.gguf` in the models folder, or set
+    `MODELS_DIR=<folder>`. It makes the test speech with the macOS `say` command.
+*   `.github/workflows/ci.yml` runs on each push and pull request. The `unit` job
+    builds and runs the unit tests on Linux, macOS arm64, macOS x64 and Windows. The
+    `pipeline` job runs real jobs on Linux CPU, with cached models and speech from
+    `espeak-ng`.
 
 ---
 
