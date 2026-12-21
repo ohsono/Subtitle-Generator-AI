@@ -214,6 +214,10 @@ void ProgressPanel::onJobFailed(int jobId, const QString &error) {
   updateOverallProgress();
 }
 
+void ProgressPanel::onJobWarning(int jobId, const QString &message) {
+  m_jobList->setJobWarning(jobId, message);
+}
+
 void ProgressPanel::onJobCancelled(int jobId) {
   m_cancelledJobs++;
   m_activePercent.remove(jobId);

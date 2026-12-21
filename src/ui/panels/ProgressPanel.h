@@ -31,6 +31,7 @@ public slots:
   void onJobProgress(int jobId, int percent, const QString &stage);
   void onJobFinished(int jobId, const QString &output);
   void onJobFailed(int jobId, const QString &error);
+  void onJobWarning(int jobId, const QString &message);
   void onJobCancelled(int jobId);
   void onPausedChanged(bool paused);
   void onAllComplete();

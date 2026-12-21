@@ -143,15 +143,23 @@ void JobListItem::setStopping() {
 }
 
 void JobListItem::setError(const QString &error) {
+  showMessage(error, "#E05050");
+}
+
+void JobListItem::setWarning(const QString &warning) {
+  showMessage(warning, "#E0A030");
+}
+
+void JobListItem::showMessage(const QString &text, const char *color) {
   // Collapse newlines so the one-line stage label stays tidy; keep the full
   // text in the tooltip for the complete diagnostic.
-  QString oneLine = error;
+  QString oneLine = text;
   oneLine.replace('\n', "  ").replace('\r', "");
   QFontMetrics fm(m_stageLabel->font());
   m_stageLabel->setText(fm.elidedText(oneLine, Qt::ElideRight, 200));
-  m_stageLabel->setStyleSheet("color:#E05050; font-size:7pt;");
-  setToolTip(error);
-  m_stageLabel->setToolTip(error);
+  m_stageLabel->setStyleSheet(QString("color:%1; font-size:7pt;").arg(color));
+  setToolTip(text);
+  m_stageLabel->setToolTip(text);
 }
 
 int JobListItem::jobId() const { return m_jobId; }
@@ -198,6 +206,11 @@ void JobListWidget::updateJobStatus(int jobId, JobStatus status) {
 void JobListWidget::setJobError(int jobId, const QString &error) {
   if (m_widgetMap.contains(jobId))
     m_widgetMap[jobId]->setError(error);
+}
+
+void JobListWidget::setJobWarning(int jobId, const QString &warning) {
+  if (m_widgetMap.contains(jobId))
+    m_widgetMap[jobId]->setWarning(warning);
 }
 
 void JobListWidget::setJobStopping(int jobId) {

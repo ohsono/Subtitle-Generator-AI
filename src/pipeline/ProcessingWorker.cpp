@@ -105,6 +105,7 @@ void ProcessingWorker::run() {
   emit progress(m_job.id, 5, "Transcribing (busy)");
   QStringList srtLines;
   QList<TranscriptSegment> segments;
+  QString transcriptionWarning;
   {
     TranscriptionEngine engine;
     engine.setCancelFlag(m_cancel.get());
@@ -129,6 +130,7 @@ void ProcessingWorker::run() {
       QFile::remove(tempWav);
       return;
     }
+    transcriptionWarning = engine.lastWarning();
   }
 
   if (cancelled()) {
@@ -213,6 +215,8 @@ void ProcessingWorker::run() {
 
   QFile::remove(tempWav);
   if (!problems.isEmpty()) {
+    if (!transcriptionWarning.isEmpty())
+      problems << transcriptionWarning;
     const QString msg =
         QString("%1. %2 subtitles were saved to %3")
             .arg(problems.join(". "),
@@ -223,6 +227,10 @@ void ProcessingWorker::run() {
     return;
   }
   emit progress(m_job.id, 100, "Complete");
+  if (!transcriptionWarning.isEmpty()) {
+    LOG_WARN(QString("Job #%1: %2").arg(m_job.id).arg(transcriptionWarning));
+    emit warning(m_job.id, transcriptionWarning);
+  }
   emit finished(m_job.id, m_job.outputSrtPath);
   LOG_INFO(QString("Job #%1 finished").arg(m_job.id));
 }

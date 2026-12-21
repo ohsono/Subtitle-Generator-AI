@@ -32,6 +32,8 @@ signals:
   void jobStarted(int jobId, const QString &filePath);
   void jobProgress(int jobId, int percent, const QString &stage);
   void jobFinished(int jobId, const QString &outputPath);
+  // A job that goes on or finishes, with a message for the user.
+  void jobWarning(int jobId, const QString &message);
   void jobFailed(int jobId, const QString &error);
   // The user stopped the job, or removed it before it started.
   void jobCancelled(int jobId);

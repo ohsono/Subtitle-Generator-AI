@@ -130,6 +130,12 @@ git -C third_party/transcribe.cpp fetch --depth 1 origin "$COMMIT"
 git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
 ```
 
+CMake downloads the Silero VAD model (1.2 MB, see the notes for Cohere
+Transcribe 2) and checks its SHA-256. The model goes into the executable. Without
+network access, download
+[silero-vad-v6.2-F32.gguf](https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/main/silero-vad-v6.2-F32.gguf)
+once and give its path with `-DSGA_VAD_MODEL=<file>`.
+
 ---
 
 #### Linux (native)
@@ -260,6 +266,17 @@ Notes for Cohere Transcribe 2:
     characters, and divides its time in proportion to the characters.
 *   In Auto Detect mode, the model does not report the language that it detects.
     Detection is reliable only on clips of 4 s or longer.
+*   Long audio: on some audio (music, noise, sounds that are not words), the model
+    repeats one token until its limit of 512 tokens, and the words of that part are
+    lost. So the app cuts the audio into pieces of up to 15 s, at the quietest
+    point. When a piece repeats a token, the app finds the speech in that piece
+    with voice activity detection (VAD, the Silero VAD model) and transcribes only
+    the speech again. The job then shows an amber message, for example "55 of 342
+    parts repeated a token and were done again with voice activity detection
+    (VAD)". If words are still missing, the message says so. The retry uses the
+    source language of the job. In Auto Detect mode it also detects the language,
+    and a short part can get the wrong language. For the best result, select the
+    source language.
 
 **Line width.** Each subtitle line also stays inside the video picture. Before
 the transcription, `ffprobe` reads the video size (a rotated phone video counts as
@@ -309,8 +326,9 @@ Turn on **Translation** in Settings, then select a **Method**:
 
 ### Tests and CI
 
-*   `make test` runs the unit tests: cue rules, job queue, translation (with a fake
-    LibreTranslate server), saved settings and the Job Queue buttons.
+*   `make test` runs the unit tests: cue rules, the cut of long audio into pieces,
+    job queue, translation (with a fake LibreTranslate server), saved settings and
+    the Job Queue buttons.
 *   `make test-pipeline` runs real jobs. It needs `whisper-tiny-Q8_0.gguf` and
     `cohere-transcribe-2.0-nano-Q8_0.gguf` in the models folder, or set
     `MODELS_DIR=<folder>`. It makes the test speech with the macOS `say` command.
@@ -362,4 +380,5 @@ Windows-only; it wraps `windeployqt` and is neither needed nor used on Linux.
 *   **Lead Engineering:** Dr. Chamyoung (InboraStudio)
 *   **Model Research:** OpenAI Whisper Research Team, Cohere Labs (Cohere Transcribe 2)
 *   **Inference Engine:** [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) (MIT)
+*   **Voice Activity Detection:** [Silero VAD](https://github.com/snakers4/silero-vad) v6.2 (MIT), in the GGUF file of transcribe.cpp
 *   **Documentation Optimization:** Structured for LLM discoverability by the Google AI Agentic Coding Team.

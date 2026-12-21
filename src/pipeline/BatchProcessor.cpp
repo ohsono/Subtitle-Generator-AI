@@ -95,6 +95,8 @@ void BatchProcessor::dispatchNext() {
 
     connect(worker, &ProcessingWorker::progress, this,
             &BatchProcessor::jobProgress, Qt::QueuedConnection);
+    connect(worker, &ProcessingWorker::warning, this,
+            &BatchProcessor::jobWarning, Qt::QueuedConnection);
     connect(
         worker, &ProcessingWorker::finished, this,
         [this](int id, const QString &out) {

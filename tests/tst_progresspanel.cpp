@@ -1,6 +1,7 @@
 // Unit tests for the Job Queue buttons on the Processing panel. They run with
 // QT_QPA_PLATFORM=offscreen, so no screen is necessary.
 #include "ui/panels/ProgressPanel.h"
+#include <QLabel>
 #include <QPushButton>
 #include <QtTest>
 
@@ -15,6 +16,7 @@ private slots:
   void rowStopButtonSendsJobId();
   void rowStopButtonHidesWhenJobEnds();
   void allCompleteTurnsButtonsOff();
+  void warningStaysOnFinishedRow();
 };
 
 static QPushButton *button(ProgressPanel &p, const QString &text) {
@@ -105,6 +107,31 @@ void TstProgressPanel::rowStopButtonHidesWhenJobEnds() {
   p.onJobCancelled(b.id);
   QVERIFY(rowStopButton(p, 0)->isHidden());
   QVERIFY(rowStopButton(p, 1)->isHidden());
+}
+
+static QLabel *labelWithText(ProgressPanel &p, const QString &text) {
+  for (QLabel *l : p.findChildren<QLabel *>())
+    if (l->text() == text)
+      return l;
+  return nullptr;
+}
+
+void TstProgressPanel::warningStaysOnFinishedRow() {
+  ProgressPanel p;
+  const Job a = makeJob("/media/a.mp4");
+  p.setTotalJobs(1);
+  p.addQueuedJob(a);
+  p.onJobStarted(a.id, a.inputPath);
+  // The worker sends: progress 100, then the warning, then finished.
+  p.onJobProgress(a.id, 100, "Complete");
+  const QString warning = "3 of 10 parts repeated a token";
+  p.onJobWarning(a.id, warning);
+  p.onJobFinished(a.id, "/out/a.srt");
+  QLabel *stage = labelWithText(p, warning);
+  QVERIFY(stage);
+  QVERIFY(stage->styleSheet().contains("#E0A030")); // Amber, not red.
+  QCOMPARE(stage->toolTip(), warning);
+  QVERIFY(labelWithText(p, "Completed")); // The job still counts as done.
 }
 
 void TstProgressPanel::allCompleteTurnsButtonsOff() {

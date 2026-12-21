@@ -202,6 +202,8 @@ void MainWindow::setupConnections() {
           &ProgressPanel::onJobFinished);
   connect(m_processor, &BatchProcessor::jobFailed, m_progressPanel,
           &ProgressPanel::onJobFailed);
+  connect(m_processor, &BatchProcessor::jobWarning, m_progressPanel,
+          &ProgressPanel::onJobWarning);
   connect(m_processor, &BatchProcessor::allJobsCompleted, m_progressPanel,
           &ProgressPanel::onAllComplete);
   connect(m_processor, &BatchProcessor::jobCancelled, m_progressPanel,

@@ -14,6 +14,8 @@ public:
   void updateProgress(int percent, const QString &stage);
   void setStatus(JobStatus status);
   void setError(const QString &error);
+  // An amber message: the job finished, but with a problem.
+  void setWarning(const QString &warning);
   // Shows that a stop request is sent and the job has not stopped yet.
   void setStopping();
   int jobId() const;
@@ -22,6 +24,7 @@ signals:
   void stopRequested(int jobId);
 
 private:
+  void showMessage(const QString &text, const char *color);
   int m_jobId;
   QLabel *m_nameLabel;
   QLabel *m_statusLabel;
@@ -39,6 +42,7 @@ public:
   void updateJobProgress(int jobId, int percent, const QString &stage);
   void updateJobStatus(int jobId, JobStatus status);
   void setJobError(int jobId, const QString &error);
+  void setJobWarning(int jobId, const QString &warning);
   void setJobStopping(int jobId);
   bool hasJob(int jobId) const;
   void clearAll();
