@@ -3,6 +3,7 @@
 #     make deps      # brew install cmake ninja qt ffmpeg
 #     make           # fetch transcribe.cpp, configure and build
 #     make run
+#     make app       # a .app bundle with Qt inside, for other Macs of this CPU type
 #     make test      # build and run the unit tests (no model necessary)
 #     make test-pipeline  # real jobs with the downloaded models (slow)
 #
@@ -48,7 +49,12 @@ CMAKE := $(RUN) $(BREW_PREFIX)/bin/cmake
 
 APP := $(BUILD_DIR)/bin/SubtitleGeneratorAI
 
-.PHONY: all help deps transcribe configure build test test-pipeline run doctor clean distclean
+# `make app` uses its own build folder, so it does not change the build that
+# `make` and `make run` use.
+APP_BUILD_DIR ?= build-app
+APP_BUNDLE    := $(APP_BUILD_DIR)/bin/SubtitleGeneratorAI.app
+
+.PHONY: all help deps transcribe configure build app test test-pipeline run doctor clean distclean
 
 all: build
 
@@ -58,6 +64,7 @@ help:
 	@echo "  transcribe Fetch transcribe.cpp @ $(TRANSCRIBE_COMMIT) into $(TRANSCRIBE_DIR)"
 	@echo "  configure  Run CMake ($(BUILD_TYPE), $(ARCH)) into $(BUILD_DIR)/"
 	@echo "  build      Build the app (default target)"
+	@echo "  app        Build $(APP_BUNDLE) with the Qt frameworks inside"
 	@echo "  test       Build and run the unit tests"
 	@echo "  test-pipeline  Run real jobs with the models in $(MODELS_DIR)"
 	@echo "  run        Build and launch the app"
@@ -96,6 +103,30 @@ $(BUILD_DIR)/build.ninja: CMakeLists.txt $(TRANSCRIBE_DIR)/CMakeLists.txt
 build: configure
 	$(CMAKE) --build $(BUILD_DIR) -j $(JOBS)
 	@echo "Built $(APP) ($$(lipo -archs $(APP)))"
+
+# A .app bundle for this CPU type (ARCH). macdeployqt copies the Qt frameworks
+# and the libraries they need into the bundle, so the app needs no Homebrew Qt.
+# GGML_NATIVE=OFF compiles ggml without -march=native, so the app also runs on
+# older CPUs of the same type. ffmpeg is not in the bundle: the app looks for
+# it in /opt/homebrew/bin, /usr/local/bin and /usr/bin.
+app: $(TRANSCRIBE_DIR)/CMakeLists.txt
+	@test -n "$(QT_PREFIX)" -a -d "$(QT_PREFIX)" || { echo "Qt 6 not found; run 'make deps'."; exit 1; }
+	$(CMAKE) -S . -B $(APP_BUILD_DIR) -G Ninja \
+	  -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_OSX_ARCHITECTURES=$(ARCH) \
+	  -DCMAKE_PREFIX_PATH="$(QT_PREFIX)" \
+	  -DCMAKE_IGNORE_PREFIX_PATH=/opt/anaconda3 \
+	  -DCMAKE_MACOSX_BUNDLE=ON \
+	  -DGGML_NATIVE=OFF \
+	  -DBUILD_SHARED_LIBS=OFF \
+	  -DSGA_BUILD_TESTS=OFF
+	$(CMAKE) --build $(APP_BUILD_DIR) -j $(JOBS) --target SubtitleGeneratorAI
+	$(RUN) $(QT_PREFIX)/bin/macdeployqt $(APP_BUNDLE) -always-overwrite
+	# macdeployqt changes libraries after they are signed. On Apple Silicon the
+	# system kills an app with an invalid signature, so sign it again (ad-hoc).
+	codesign --force --deep --sign - $(APP_BUNDLE)
+	codesign --verify --deep --strict $(APP_BUNDLE)
+	@echo "Built $(APP_BUNDLE) ($$(lipo -archs $(APP_BUNDLE)/Contents/MacOS/SubtitleGeneratorAI))"
 
 UNIT_TESTS := tst_cuebuilder tst_jobqueue tst_translation tst_progresspanel
 MODELS_DIR ?= $(HOME)/Library/Application Support/SubtitleGeneratorAI/models

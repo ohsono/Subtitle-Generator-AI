@@ -187,7 +187,9 @@ set_target_properties(SubtitleGeneratorAI PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-install(TARGETS SubtitleGeneratorAI RUNTIME DESTINATION .)
+# BUNDLE is for -DCMAKE_MACOSX_BUNDLE=ON (make app, release.yml). CMake stops
+# with an error when a bundle target has no BUNDLE DESTINATION.
+install(TARGETS SubtitleGeneratorAI RUNTIME DESTINATION . BUNDLE DESTINATION .)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/bin/" DESTINATION bin)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/models/" DESTINATION models)
 

@@ -1,4 +1,5 @@
 /build/
+/build-app/
 /build.log
 /build_cmd.log
 /installer_output/
