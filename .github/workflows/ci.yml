@@ -185,7 +185,10 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build ccache ffmpeg espeak-ng
+          # The offscreen Qt platform (font metrics in tst_pipeline) needs
+          # libegl1, libxkbcommon0 and libfontconfig1.
+          sudo apt-get install -y ninja-build ccache ffmpeg espeak-ng \
+            libgl1-mesa-dev libegl1 libxkbcommon0 libfontconfig1
 
       - name: Make test audio
         run: espeak-ng -v en-us -s 150 -f tests/data/speech.txt -w "$SGA_TEST_AUDIO"

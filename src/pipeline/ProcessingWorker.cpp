@@ -1,6 +1,9 @@
 #include "ProcessingWorker.h"
 #include "../core/AudioExtractor.h"
+#include "../core/CueBuilder.h"
 #include "../core/FfmpegLocator.h"
+#include "../core/MediaProbe.h"
+#include "../core/SubtitleLayout.h"
 #include "../core/SubtitleWriter.h"
 #include "../core/TranscriptionEngine.h"
 #include "../core/TranslationEngine.h"
@@ -69,6 +72,24 @@ void ProcessingWorker::run() {
     }
   }
 
+  // Each subtitle line must stay inside the video. Without a video stream,
+  // use a Full HD size.
+  QSize videoSize = MediaProbe::videoSize(m_job.inputPath);
+  if (!videoSize.isValid()) {
+    videoSize = SubtitleLayout::fallbackVideoSize();
+    LOG_INFO(QString("Job #%1: no video stream; lines fit %2x%3")
+                 .arg(m_job.id)
+                 .arg(videoSize.width())
+                 .arg(videoSize.height()));
+  } else {
+    LOG_INFO(QString("Job #%1: video %2x%3")
+                 .arg(m_job.id)
+                 .arg(videoSize.width())
+                 .arg(videoSize.height()));
+  }
+  const CueLimits cueLimits = SubtitleLayout::limitsForVideo(
+      videoSize, m_job.fontName, m_job.fontSize, m_job.outlineThickness);
+
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))
     return;
@@ -86,6 +107,7 @@ void ProcessingWorker::run() {
   {
     TranscriptionEngine engine;
     engine.setCancelFlag(m_cancel.get());
+    engine.setCueLimits(cueLimits);
     connect(&engine, &TranscriptionEngine::logMessage,
             [](const QString &msg) { LOG_INFO(msg); });
     connect(&engine, &TranscriptionEngine::progress, [this](int p) {
@@ -135,6 +157,17 @@ void ProcessingWorker::run() {
     emit failed(m_job.id, "Cancelled");
     return;
   }
+
+  // Whisper segments have no line limit, and a translation changes the
+  // text. Wrap each cue to the video width, and split a cue that needs
+  // more than 2 lines.
+  const int before = segments.size();
+  segments = fitCues(segments, cueLimits);
+  if (segments.size() != before)
+    LOG_INFO(QString("Job #%1: %2 long cues split, %3 cues now")
+                 .arg(m_job.id)
+                 .arg(segments.size() - before)
+                 .arg(segments.size()));
 
   emit progress(m_job.id, 88, "Writing SRT");
   {

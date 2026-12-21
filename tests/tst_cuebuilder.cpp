@@ -11,6 +11,47 @@ CueLimits splitOnly() {
   return l;
 }
 
+// A width model for tests: a Latin character is 1 unit, a CJK character is
+// 2 units, and a line has a maximum of 20 units.
+CueLimits widthLimits() {
+  CueLimits l = splitOnly();
+  l.textWidth = [](const QString &line) {
+    double w = 0;
+    for (QChar c : line)
+      w += c.unicode() >= 0x3000 ? 2 : 1;
+    return w;
+  };
+  l.maxLineWidth = 20;
+  return l;
+}
+
+// True if each cue has 1 or 2 lines, and each line fits the width.
+bool allLinesFit(const QList<TranscriptSegment> &cues, const CueLimits &l) {
+  for (const auto &c : cues) {
+    const QStringList lines = c.text.split('\n');
+    if (lines.size() > 2)
+      return false;
+    for (const QString &line : lines)
+      if (l.textWidth(line) > l.maxLineWidth)
+        return false;
+  }
+  return true;
+}
+
+// True if the cues follow each other with no gap and keep the full time.
+bool timesAreContinuous(const QList<TranscriptSegment> &cues, qint64 start,
+                        qint64 end) {
+  if (cues.isEmpty() || cues.first().startMs != start || cues.last().endMs != end)
+    return false;
+  for (int i = 0; i < cues.size(); ++i) {
+    if (cues[i].index != i + 1 || cues[i].startMs >= cues[i].endMs)
+      return false;
+    if (i > 0 && cues[i].startMs != cues[i - 1].endMs)
+      return false;
+  }
+  return true;
+}
+
 QString flat(const QList<TranscriptSegment> &cues) {
   QString all;
   for (const auto &c : cues)
@@ -233,6 +274,75 @@ private slots:
     // Times are in proportion to the characters: 42 of 100 chars = 4200 ms.
     QCOMPARE(cues[0].startMs, qint64(0));
     QCOMPARE(cues.last().endMs, qint64(10000));
+  }
+
+  // --- Width limits (SubtitleLayout gives the real width function) ---
+
+  void widthLimitSplitsCjkCueEarlierThan42Chars() {
+    // 30 CJK characters: 60 units, more than 2 lines of 20 units.
+    const QString text(30, QChar(0x6F22));
+    const CueLimits l = widthLimits();
+    auto cues = buildCues({w(0, 6000, text)}, l);
+    QCOMPARE(flat(cues), text);
+    QVERIFY(cues.size() >= 2);
+    QVERIFY(allLinesFit(cues, l));
+  }
+
+  void widthLimitWrapsLatinCue() {
+    const CueLimits l = widthLimits();
+    auto cues = buildCues({w(0, 500, "one two three"), w(500, 1000, "four five six.")}, l);
+    QVERIFY(allLinesFit(cues, l));
+    QCOMPARE(flat(cues).remove(' '), QString("onetwothreefourfivesix."));
+  }
+
+  void fitCuesKeepsACueThatFits() {
+    const QList<TranscriptSegment> in{{1, 100, 900, "Short line."}};
+    const auto out = fitCues(in);
+    QCOMPARE(out.size(), 1);
+    QCOMPARE(out[0].text, QString("Short line."));
+    QCOMPARE(out[0].startMs, qint64(100));
+  }
+
+  void fitCuesSplitsLongWhisperSegment() {
+    // A Whisper segment has no line limit. 3 sentences of 40 characters.
+    const QString text =
+        "The weather today is sunny and warm now. Many people walk along the "
+        "river after lunch. Children play football in the green park.";
+    const QList<TranscriptSegment> in{{1, 1000, 13000, text}};
+    const auto out = fitCues(in, splitOnly());
+    QVERIFY(out.size() >= 2);
+    QVERIFY(timesAreContinuous(out, 1000, 13000));
+    for (const auto &c : out)
+      for (const auto &line : c.text.split('\n'))
+        QVERIFY2(line.size() <= 42, qPrintable(line));
+    QCOMPARE(flat(out).remove(' '), QString(text).remove(' '));
+  }
+
+  void fitCuesUsesTheWidth() {
+    const CueLimits l = widthLimits();
+    const QString text = QString::fromUtf8(
+        "今日はとても良い天気です。午後は川の近くを散歩しました。図書館で本を読みました。");
+    const auto out = fitCues({{1, 0, 9000, text}}, l);
+    QVERIFY(out.size() >= 2);
+    QVERIFY(allLinesFit(out, l));
+    QVERIFY(timesAreContinuous(out, 0, 9000));
+    QCOMPARE(flat(out), text);
+  }
+
+  void fitCuesIgnoresOldLineBreaks() {
+    // A translation can keep the old line break. fitCues wraps again.
+    const auto out = fitCues({{1, 0, 2000, "Good\nmorning to all"}});
+    QCOMPARE(out.size(), 1);
+    QCOMPARE(out[0].text, QString("Good morning to all"));
+  }
+
+  void fitCuesKeepsAWordThatCannotFit() {
+    // A word wider than a line becomes its own cue, and nothing is lost.
+    const CueLimits l = widthLimits();
+    const QString text = "a " + QString(30, 'x') + " b";
+    const auto out = fitCues({{1, 0, 3000, text}}, l);
+    QCOMPARE(flat(out).remove(' '), QString(text).remove(' '));
+    QVERIFY(timesAreContinuous(out, 0, 3000));
   }
 
   void shortCueStaysOnOneLine() {

@@ -1,4 +1,5 @@
 #pragma once
+#include "CueBuilder.h"
 #include "TranscriptSegment.h"
 #include <QObject>
 #include <QString>
@@ -28,6 +29,9 @@ public:
   // Also stop the run when this flag becomes true. The flag must outlive the
   // engine. Use it to cancel from a thread that does not own the engine.
   void setCancelFlag(const std::atomic<bool> *flag) { m_externalCancel = flag; }
+  // The line limits for the cues that Cohere words make. The engine sets
+  // noSpaces itself from the language.
+  void setCueLimits(const CueLimits &limits) { m_cueLimits = limits; }
   // A message for the user about the last failure, or empty.
   QString lastError() const { return m_lastError; }
 
@@ -68,4 +72,5 @@ private:
   std::atomic<bool> m_cancelled{false};
   const std::atomic<bool> *m_externalCancel = nullptr;
   QString m_lastError;
+  CueLimits m_cueLimits;
 };

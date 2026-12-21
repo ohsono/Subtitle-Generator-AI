@@ -223,7 +223,7 @@ bool TranscriptionEngine::transcribe(const QString &wavPath,
       words.append({tw.t0_ms, tw.t1_ms, QString::fromUtf8(tw.text)});
     }
     // With an explicit zh or ja hint, Cohere gives one token per word.
-    CueLimits limits;
+    CueLimits limits = m_cueLimits;
     limits.noSpaces = language == "zh" || language == "ja";
     outSegments = buildCues(words, limits);
   } else {

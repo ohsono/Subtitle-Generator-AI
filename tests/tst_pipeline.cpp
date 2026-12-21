@@ -7,6 +7,8 @@
 // A test skips when its model or the audio is missing.
 #include "FakeTranslateServer.h"
 #include "core/FfmpegLocator.h"
+#include "core/MediaProbe.h"
+#include "core/SubtitleLayout.h"
 #include "pipeline/BatchProcessor.h"
 #include "pipeline/JobQueue.h"
 #include <QFile>
@@ -128,6 +130,8 @@ private slots:
   void whisperMethodNeedsWhisperModel();
   void whisperMethodNeedsEnglishTarget();
   void missingServerFailsBeforeTranscription();
+  void videoSizeIsRead();
+  void linesFitASmallVideo();
 
 private:
   QString model(const char *file);
@@ -343,7 +347,7 @@ QString TstPipeline::makeVideo() {
   p.start(FfmpegLocator::ffmpegPath(),
           {"-hide_banner", "-y", "-f", "lavfi", "-i",
            "color=c=black:s=320x240:r=10", "-i", m_audio, "-shortest",
-           "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", video});
+           "-c:v", "mpeg4", "-c:a", "aac", video});
   if (!p.waitForFinished(120000) || p.exitCode() != 0) {
     qWarning() << p.readAll();
     return QString();
@@ -529,5 +533,47 @@ void TstPipeline::missingServerFailsBeforeTranscription() {
   QVERIFY(t.elapsed() < 5000);
 }
 
-QTEST_GUILESS_MAIN(TstPipeline)
+void TstPipeline::videoSizeIsRead() {
+  const QString video = makeVideo();
+  QVERIFY(!video.isEmpty());
+  QCOMPARE(MediaProbe::videoSize(video), QSize(320, 240));
+  QVERIFY(!MediaProbe::videoSize(m_audio).isValid()); // Audio only.
+}
+
+void TstPipeline::linesFitASmallVideo() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.inputPath = makeVideo(); // 320 x 240, 4:3
+  QVERIFY(!job.inputPath.isEmpty());
+  job.fontSize = 30; // Large: about 16 Latin characters for each line.
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+
+  const CueLimits limits = SubtitleLayout::limitsForVideo(
+      {320, 240}, job.fontName, job.fontSize, job.outlineThickness);
+  QString error;
+  const QList<Cue> cues = readSrt(job.outputSrtPath, &error);
+  QVERIFY2(error.isEmpty(), qPrintable(error));
+  // Whisper gives 6 segments for this audio. They must split to fit.
+  QVERIFY2(cues.size() > 6, qPrintable(QString::number(cues.size())));
+  for (const Cue &c : cues) {
+    QVERIFY2(c.lines.size() <= 2, qPrintable(c.lines.join(" | ")));
+    for (const QString &line : c.lines)
+      QVERIFY2(limits.textWidth(line) <= limits.maxLineWidth,
+               qPrintable(QString("%1 (width %2 > %3)")
+                              .arg(line)
+                              .arg(limits.textWidth(line))
+                              .arg(limits.maxLineWidth)));
+  }
+  checkSrt(job.outputSrtPath, false); // Times in order, words kept.
+}
+
+QTEST_MAIN(TstPipeline)
 #include "tst_pipeline.moc"

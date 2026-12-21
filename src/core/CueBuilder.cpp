@@ -11,6 +11,20 @@ bool isCjk(QChar c) {
          (u >= 0xFF00 && u <= 0xFFEF);
 }
 
+// Punctuation that must not start a line (Japanese kinsoku rule, and the
+// same rule for Latin text).
+bool isClosingPunctuation(QChar c) {
+  static const QString closing =
+      QString::fromUtf8("、。，．！？：；）」』】〕〉》…ー・,.!?:;)]}%");
+  return closing.contains(c);
+}
+
+// A good place to end a piece of a long cue: after this character.
+bool isBreakPunctuation(QChar c) {
+  static const QString breaks = QString::fromUtf8("、。，！？；：,.!?;:");
+  return breaks.contains(c);
+}
+
 bool isAttachedPunctuation(QChar c) {
   return QStringLiteral(",.!?;:%)]}").contains(c);
 }
@@ -31,47 +45,60 @@ QString separator(const QString &text, const QString &next) {
   return QStringLiteral(" ");
 }
 
-// The position at which to split text into 2 lines of maxLineChars or less:
-// the space nearest the middle among the splits that fit. Text without spaces
-// (CJK) splits at the middle. Returns -1 when no split fits.
-int twoLineSplit(const QString &text, int maxLineChars) {
+// True if one line of text fits the limits: maxLineChars and, when it is
+// set, maxLineWidth.
+bool lineFits(const QString &line, const CueLimits &l) {
+  if (line.size() > l.maxLineChars)
+    return false;
+  return !l.textWidth || l.textWidth(line) <= l.maxLineWidth;
+}
+
+struct Split {
+  int at = -1;   // The first character of line 2.
+  int skip = 0;  // 1 when a space is removed at the split.
+};
+
+// Where to split text into 2 lines that both fit: the space nearest the
+// middle. If no space split fits, a position between CJK characters nearest
+// the middle. at == -1 when no split fits.
+Split twoLineSplit(const QString &text, const CueLimits &l) {
   const int mid = text.size() / 2;
-  int best = -1;
+  Split best;
   for (int i = 0; i < text.size(); ++i) {
-    if (text[i] != ' ' || i > maxLineChars || text.size() - i - 1 > maxLineChars)
+    if (text[i] != ' ')
       continue;
-    if (best < 0 || qAbs(i - mid) < qAbs(best - mid))
-      best = i;
+    if (best.at >= 0 && qAbs(i - mid) >= qAbs(best.at - 1 - mid))
+      continue;
+    if (lineFits(text.left(i), l) && lineFits(text.mid(i + 1), l))
+      best = {i + 1, 1};
+  }
+  if (best.at >= 0)
+    return best;
+  for (int i = 1; i < text.size(); ++i) {
+    if (!isCjk(text[i - 1]) && !isCjk(text[i]))
+      continue;
+    if (isClosingPunctuation(text[i]))
+      continue; // Line 2 must not start with closing punctuation.
+    if (best.at >= 0 && qAbs(i - mid) >= qAbs(best.at - mid))
+      continue;
+    if (lineFits(text.left(i), l) && lineFits(text.mid(i), l))
+      best = {i, 0};
   }
   return best;
 }
 
-bool cjkAtMiddle(const QString &text) {
-  const int mid = text.size() / 2;
-  return mid > 0 && (isCjk(text[mid - 1]) || isCjk(text[mid]));
-}
-
 // True if text fits on 1 line, or splits into 2 lines that fit.
-bool fitsTwoLines(const QString &text, int maxLineChars) {
-  if (text.size() <= maxLineChars)
-    return true;
-  if (twoLineSplit(text, maxLineChars) >= 0)
-    return true;
-  return !text.contains(' ') && cjkAtMiddle(text) &&
-         text.size() <= 2 * maxLineChars;
+bool fitsTwoLines(const QString &text, const CueLimits &l) {
+  return lineFits(text, l) || twoLineSplit(text, l).at >= 0;
 }
 
-QString wrapTwoLines(const QString &text, int maxLineChars) {
-  if (text.size() <= maxLineChars)
+QString wrapTwoLines(const QString &text, const CueLimits &l) {
+  if (lineFits(text, l))
     return text;
-  const int at = twoLineSplit(text, maxLineChars);
-  if (at >= 0)
-    return text.left(at) + '\n' + text.mid(at + 1);
-  if (!text.contains(' ') && cjkAtMiddle(text)) {
-    const int mid = text.size() / 2;
-    return text.left(mid) + '\n' + text.mid(mid);
-  }
-  return text; // One long word: leave it as it is.
+  const Split sp = twoLineSplit(text, l);
+  if (sp.at < 0)
+    return text; // One long word: leave it as it is.
+  return text.left(sp.at - sp.skip) + '\n' + text.mid(sp.at);
 }
 
 bool containsCjk(const QString &text) {
@@ -85,13 +112,13 @@ bool containsCjk(const QString &text) {
 // punctuation mark, then into pieces of maxLineChars. The time of the word is
 // divided in proportion to the characters.
 QList<TimedWord> splitLongCjkWords(const QList<TimedWord> &words,
-                                   int maxLineChars) {
+                                   const CueLimits &limits) {
   static const QString breaks =
       QString::fromUtf8("、。，！？；：,.!?;:");
   QList<TimedWord> out;
   for (const TimedWord &w : words) {
     const QString text = w.text.trimmed();
-    if (text.size() <= maxLineChars || !containsCjk(text)) {
+    if (lineFits(text, limits) || !containsCjk(text)) {
       out.append(w);
       continue;
     }
@@ -111,8 +138,14 @@ QList<TimedWord> splitLongCjkWords(const QList<TimedWord> &words,
     const int total = text.size();
     int before = 0;
     for (const QString &piece : std::as_const(pieces)) {
-      for (int i = 0; i < piece.size(); i += maxLineChars) {
-        const QString part = piece.mid(i, maxLineChars);
+      // Parts of the piece that each fit 1 line.
+      QStringList parts{QString()};
+      for (QChar c : piece) {
+        if (!parts.last().isEmpty() && !lineFits(parts.last() + c, limits))
+          parts.append(QString());
+        parts.last() += c;
+      }
+      for (const QString &part : std::as_const(parts)) {
         TimedWord tw;
         tw.startMs = w.startMs + span * before / total;
         before += part.size();
@@ -131,8 +164,7 @@ QString joinText(const QString &a, const QString &b, bool noSpaces) {
 
 bool withinSize(const QString &text, qint64 startMs, qint64 endMs,
                 const CueLimits &limits) {
-  return text.size() <= limits.maxChars &&
-         fitsTwoLines(text, limits.maxLineChars) &&
+  return text.size() <= limits.maxChars && fitsTwoLines(text, limits) &&
          endMs - startMs <= limits.maxDurationMs;
 }
 
@@ -140,7 +172,7 @@ bool withinSize(const QString &text, qint64 startMs, qint64 endMs,
 
 QList<TranscriptSegment> buildCues(const QList<TimedWord> &input,
                                    const CueLimits &limits) {
-  const QList<TimedWord> words = splitLongCjkWords(input, limits.maxLineChars);
+  const QList<TimedWord> words = splitLongCjkWords(input, limits);
   QList<TranscriptSegment> cues;
   TranscriptSegment cur;
   bool open = false;
@@ -198,7 +230,148 @@ QList<TranscriptSegment> buildCues(const QList<TimedWord> &input,
 
   for (int i = 0; i < cues.size(); ++i) {
     cues[i].index = i + 1;
-    cues[i].text = wrapTwoLines(cues[i].text, limits.maxLineChars);
+    cues[i].text = wrapTwoLines(cues[i].text, limits);
   }
   return cues;
+}
+
+namespace {
+
+// One unit that a split cannot cut: a word between spaces, or 1 CJK
+// character.
+struct Unit {
+  QString text;
+  bool spaceBefore = false;
+};
+
+QList<Unit> units(const QString &text) {
+  QList<Unit> out;
+  bool space = false;
+  for (QChar c : text) {
+    if (c.isSpace()) {
+      space = true;
+      continue;
+    }
+    const bool cjk = isCjk(c);
+    // Closing punctuation stays with the unit before it, so that no line
+    // and no piece starts with it.
+    if (!out.isEmpty() && !space && isClosingPunctuation(c)) {
+      out.last().text += c;
+      continue;
+    }
+    const bool newUnit = out.isEmpty() || space || cjk ||
+                         isCjk(out.last().text.back());
+    if (newUnit)
+      out.append({QString(c), space && !out.isEmpty()});
+    else
+      out.last().text += c;
+    space = false;
+  }
+  return out;
+}
+
+// Joins the lines of a cue into 1 line: with a space, but not between CJK
+// characters.
+QString unwrap(const QString &text) {
+  const QStringList lines = text.split('\n', Qt::SkipEmptyParts);
+  QString out;
+  for (const QString &raw : lines) {
+    const QString line = raw.trimmed();
+    if (line.isEmpty())
+      continue;
+    if (!out.isEmpty() && !isCjk(out.back()) && !isCjk(line.front()))
+      out += ' ';
+    out += line;
+  }
+  return out;
+}
+
+QString joinUnits(const QList<Unit> &us, int from, int to) {
+  QString out;
+  for (int i = from; i < to; ++i)
+    out += (i > from && us[i].spaceBefore ? " " : "") + us[i].text;
+  return out;
+}
+
+double measure(const QString &text, const CueLimits &l) {
+  return l.textWidth ? l.textWidth(text) : text.size();
+}
+
+// Pieces of units that each fit 2 lines and are not wider than softMax. A
+// piece ends after a punctuation mark when one is in its second half. A unit
+// that does not fit alone (a very long word) becomes a piece of its own.
+QStringList makePieces(const QList<Unit> &us, const CueLimits &l,
+                       double softMax) {
+  QStringList out;
+  int from = 0;
+  while (from < us.size()) {
+    int to = from + 1;
+    while (to < us.size()) {
+      const QString next = joinUnits(us, from, to + 1);
+      if (!fitsTwoLines(next, l) || measure(next, l) > softMax)
+        break;
+      ++to;
+    }
+    if (to < us.size()) {
+      const int half = from + (to - from) / 2;
+      for (int j = to - 1; j >= half && j > from; --j) {
+        if (isBreakPunctuation(us[j].text.back())) {
+          to = j + 1;
+          break;
+        }
+      }
+    }
+    out.append(joinUnits(us, from, to));
+    from = to;
+  }
+  return out;
+}
+
+int visibleChars(const QString &text) {
+  int n = 0;
+  for (QChar c : text)
+    n += c.isSpace() ? 0 : 1;
+  return n;
+}
+
+} // namespace
+
+QList<TranscriptSegment> fitCues(const QList<TranscriptSegment> &input,
+                                 const CueLimits &limits) {
+  QList<TranscriptSegment> out;
+  for (const TranscriptSegment &seg : input) {
+    const QString text = unwrap(seg.text);
+    if (text.isEmpty())
+      continue;
+    if (fitsTwoLines(text, limits)) {
+      TranscriptSegment c = seg;
+      c.text = wrapTwoLines(text, limits);
+      out.append(c);
+      continue;
+    }
+    // First find the smallest number of pieces, then make pieces of about
+    // the same width, so that no piece is very short.
+    const QList<Unit> us = units(text);
+    QStringList pieces = makePieces(us, limits, 1e18);
+    if (pieces.size() > 1) {
+      const double soft = measure(text, limits) / pieces.size() * 1.15;
+      const QStringList even = makePieces(us, limits, soft);
+      if (even.size() <= pieces.size())
+        pieces = even;
+    }
+    const qint64 span = seg.endMs - seg.startMs;
+    const int total = qMax(1, visibleChars(text));
+    int before = 0;
+    for (const QString &piece : std::as_const(pieces)) {
+      TranscriptSegment c;
+      c.startMs = seg.startMs + span * before / total;
+      before += visibleChars(piece);
+      c.endMs = seg.startMs + span * before / total;
+      c.text = wrapTwoLines(piece, limits);
+      out.append(c);
+    }
+  }
+  for (int i = 0; i < out.size(); ++i)
+    out[i].index = i + 1;
+  return out;
 }

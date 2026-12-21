@@ -66,6 +66,8 @@ set(SOURCES
     src/core/FfmpegLocator.cpp
     src/core/TranscriptionEngine.cpp
     src/core/CueBuilder.cpp
+    src/core/MediaProbe.cpp
+    src/core/SubtitleLayout.cpp
     src/core/TranslationEngine.cpp
     src/core/SubtitleWriter.cpp
     src/core/VideoEmbedder.cpp
@@ -96,6 +98,8 @@ set(HEADERS
     src/core/TranscriptionEngine.h
     src/core/TranscriptSegment.h
     src/core/CueBuilder.h
+    src/core/MediaProbe.h
+    src/core/SubtitleLayout.h
     src/core/TranslationEngine.h
     src/core/SubtitleWriter.h
     src/core/VideoEmbedder.h
@@ -214,6 +218,12 @@ if(SGA_BUILD_TESTS)
 
     sga_add_test(tst_cuebuilder LABEL unit
         SOURCES src/core/CueBuilder.cpp)
+    sga_add_test(tst_layout LABEL unit
+        SOURCES src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
+                src/core/CueBuilder.cpp
+        LIBS Qt6::Gui)
+    set_tests_properties(tst_layout PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     sga_add_test(tst_jobqueue LABEL unit
         SOURCES src/pipeline/JobQueue.cpp src/pipeline/JobQueue.h)
     sga_add_test(tst_translation LABEL unit
@@ -253,11 +263,15 @@ if(SGA_BUILD_TESTS)
                 src/core/TranscriptionEngine.cpp
                 src/core/TranscriptionEngine.h
                 src/core/CueBuilder.cpp
+                src/core/MediaProbe.cpp src/core/MediaProbe.h
+                src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
                 src/core/SubtitleWriter.cpp src/core/SubtitleWriter.h
                 src/core/VideoEmbedder.cpp src/core/VideoEmbedder.h
                 src/logging/Logger.cpp src/logging/Logger.h
                 tests/FakeTranslateServer.h
-        LIBS Qt6::Network transcribe)
-    set_tests_properties(tst_pipeline PROPERTIES TIMEOUT 1800)
+        LIBS Qt6::Gui Qt6::Network transcribe)
+    # Qt font metrics need a QGuiApplication; offscreen needs no screen.
+    set_tests_properties(tst_pipeline PROPERTIES TIMEOUT 1800
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

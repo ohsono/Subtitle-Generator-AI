@@ -128,7 +128,7 @@ app: $(TRANSCRIBE_DIR)/CMakeLists.txt
 	codesign --verify --deep --strict $(APP_BUNDLE)
 	@echo "Built $(APP_BUNDLE) ($$(lipo -archs $(APP_BUNDLE)/Contents/MacOS/SubtitleGeneratorAI))"
 
-UNIT_TESTS := tst_cuebuilder tst_jobqueue tst_translation tst_settings tst_progresspanel
+UNIT_TESTS := tst_cuebuilder tst_layout tst_jobqueue tst_translation tst_settings tst_progresspanel
 MODELS_DIR ?= $(HOME)/Library/Application Support/SubtitleGeneratorAI/models
 TEST_AUDIO := $(BUILD_DIR)/tests/speech.aiff
 

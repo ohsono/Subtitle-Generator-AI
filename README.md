@@ -261,6 +261,16 @@ Notes for Cohere Transcribe 2:
 *   In Auto Detect mode, the model does not report the language that it detects.
     Detection is reliable only on clips of 4 s or longer.
 
+**Line width.** Each subtitle line also stays inside the video picture. Before
+the transcription, `ffprobe` reads the video size (a rotated phone video counts as
+portrait). The app then measures each line with the font, size and outline from
+Settings, the same way that libass draws an SRT file in the ffmpeg `subtitles`
+filter. A cue that needs more than 2 lines becomes 2 or more cues, with the time
+divided in proportion to the characters. This applies to all models, and also to
+translated text. A line never starts with closing punctuation such as `。` or `,`.
+Without a video stream (an audio file), the app uses 1920 x 1080. The 42-character
+limit also stays.
+
 > **Old model files:** the app does not load the whisper.cpp `ggml-*.bin` files any
 > more. It logs a message if it finds them. Download the GGUF version with
 > **Get Models**. The app does not delete the old files.

@@ -2,6 +2,7 @@
 #include "TranscriptSegment.h"
 #include <QList>
 #include <QString>
+#include <functional>
 
 // One word with its time, as a model with word timestamps (for example
 // Cohere Transcribe 2) gives it. Times are in milliseconds.
@@ -23,6 +24,12 @@ struct CueLimits {
   // Join all words without spaces. Set it for zh and ja: Cohere then gives
   // one token per word, digits included.
   bool noSpaces = false;
+  // The width of one line of text, in the unit of maxLineWidth. When it is
+  // set, a line must also fit maxLineWidth. When it is empty, only
+  // maxLineChars limits a line. SubtitleLayout makes it from the video size
+  // and the font.
+  std::function<double(const QString &)> textWidth;
+  double maxLineWidth = 0;
 };
 
 // Groups words into subtitle cues. A cue also ends after a word that ends a
@@ -32,3 +39,10 @@ struct CueLimits {
 // maxLineChars, with times in proportion to the characters.
 QList<TranscriptSegment> buildCues(const QList<TimedWord> &words,
                                    const CueLimits &limits = CueLimits());
+
+// Makes each cue fit 2 lines: it wraps a cue that fits, and splits a cue
+// that does not fit into 2 or more cues. The time of a split cue is divided
+// in proportion to the characters. Use it for cues without word times
+// (Whisper) and for translated text. A line break in the input is ignored.
+QList<TranscriptSegment> fitCues(const QList<TranscriptSegment> &cues,
+                                 const CueLimits &limits = CueLimits());
