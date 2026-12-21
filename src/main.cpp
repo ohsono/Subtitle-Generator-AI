@@ -20,11 +20,16 @@ int main(int argc, char *argv[]) {
   QDir::setCurrent(QCoreApplication::applicationDirPath());
 
   QDir(TranscriptionEngine::userModelsDir()).mkpath(".");
+#ifdef Q_OS_MACOS
+  // Do not write next to the program. In an .app bundle that folder is
+  // sealed by the code signature, and a new file there breaks the seal.
+  const QString logDir = QDir::homePath() + "/Library/Logs/SubtitleGeneratorAI";
+#else
   QDir(QCoreApplication::applicationDirPath() + "/bin").mkpath(".");
-  QDir(QCoreApplication::applicationDirPath() + "/logs").mkpath(".");
-
-  QString logPath = QCoreApplication::applicationDirPath() + "/logs/app.log";
-  Logger::instance()->setLogToFile(true, logPath);
+  const QString logDir = QCoreApplication::applicationDirPath() + "/logs";
+#endif
+  QDir(logDir).mkpath(".");
+  Logger::instance()->setLogToFile(true, logDir + "/app.log");
   Logger::instance()->setLogLevel(LogLevel::Debug);
 
   MainWindow window;
