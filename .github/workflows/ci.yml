@@ -28,6 +28,7 @@ env:
     -DGGML_NATIVE=OFF
     -DBUILD_SHARED_LIBS=OFF
     -DSGA_BUILD_TESTS=ON
+  CCACHE_LAUNCHERS: >-
     -DCMAKE_C_COMPILER_LAUNCHER=ccache
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
   CCACHE_MAXSIZE: 500M
@@ -44,7 +45,10 @@ jobs:
         include:
           - { name: Linux,       os: ubuntu-22.04,   kind: linux }
           - { name: macOS-arm64, os: macos-15,       kind: mac }
-          - { name: macOS-x64,   os: macos-15-intel, kind: mac }
+          # Homebrew has no ready-made ccache for Intel Macs. It builds ccache
+          # and 23 other formulae (llvm and rust too) from source, which takes
+          # hours. ninja is already on the runner. So this job uses no ccache.
+          - { name: macOS-x64,   os: macos-15-intel, kind: mac, no_ccache: true }
           - { name: Windows,     os: windows-latest, kind: windows }
 
     steps:
@@ -64,6 +68,7 @@ jobs:
           git -C third_party/transcribe.cpp checkout -q FETCH_HEAD
 
       - name: Restore ccache
+        if: ${{ !matrix.no_ccache }}
         uses: actions/cache@v4
         with:
           path: .ccache
@@ -92,7 +97,7 @@ jobs:
         if: matrix.kind == 'mac'
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install ninja ccache
+        run: brew install ninja ${{ !matrix.no_ccache && 'ccache' || '' }}
 
       - name: Set up MSYS2 (Windows)
         if: matrix.kind == 'windows'
@@ -111,10 +116,11 @@ jobs:
         if: matrix.kind != 'windows'
         env:
           CCACHE_DIR: ${{ github.workspace }}/.ccache
+          LAUNCHERS: ${{ !matrix.no_ccache && env.CCACHE_LAUNCHERS || '' }}
         run: |
-          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake -S . -B build -G Ninja $CMAKE_COMMON $LAUNCHERS
           cmake --build build -j
-          ccache -s
+          if [ -n "$LAUNCHERS" ]; then ccache -s; fi
           ctest --test-dir build -L unit --output-on-failure
 
       - name: Build and test (Windows)
@@ -122,7 +128,7 @@ jobs:
         shell: msys2 {0}
         run: |
           export CCACHE_DIR="$(cygpath -u "$GITHUB_WORKSPACE")/.ccache"
-          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake -S . -B build -G Ninja $CMAKE_COMMON $CCACHE_LAUNCHERS
           cmake --build build -j
           ccache -s
           ctest --test-dir build -L unit --output-on-failure
@@ -203,7 +209,7 @@ jobs:
 
       - name: Build
         run: |
-          cmake -S . -B build -G Ninja $CMAKE_COMMON
+          cmake -S . -B build -G Ninja $CMAKE_COMMON $CCACHE_LAUNCHERS
           cmake --build build -j --target tst_pipeline
           ccache -s
 
