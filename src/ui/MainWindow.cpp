@@ -18,7 +18,8 @@
 MainWindow::MainWindow(QWidget *parent) : QWidget(parent) {
   setWindowFlags(Qt::FramelessWindowHint | Qt::Window);
   setAttribute(Qt::WA_TranslucentBackground, false);
-  setAttribute(Qt::WA_DeleteOnClose);
+  // Do not set Qt::WA_DeleteOnClose: main() makes this window on the stack,
+  // so a delete on close freed it twice and the app crashed at each close.
 
   setWindowTitle("Subtitle Generator AI");
   setMinimumSize(960, 640);
