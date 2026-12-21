@@ -13,11 +13,12 @@ QSize videoSize(const QString &path) {
   if (ffprobe.isEmpty())
     return {};
   QProcess proc;
-  proc.start(ffprobe,
-             {"-v", "error", "-select_streams", "v", "-show_entries",
-              "stream=width,height:stream_tags=rotate:stream_side_data="
-              "rotation:stream_disposition=attached_pic",
-              "-of", "json", path});
+  // All ffprobe versions know -show_streams. A section name in
+  // -show_entries can differ: ffprobe 4.4 stops on "stream_side_data".
+  // Old versions give the rotation in tags.rotate, new versions in
+  // side_data_list. The loop below reads both.
+  proc.start(ffprobe, {"-v", "error", "-select_streams", "v", "-show_streams",
+                       "-of", "json", path});
   if (!proc.waitForFinished(15000)) {
     proc.kill();
     return {};
