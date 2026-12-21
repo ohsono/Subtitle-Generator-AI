@@ -1,4 +1,5 @@
 #include "FfmpegLocator.h"
+#include <QProcess>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -123,6 +124,37 @@ QString ffprobePath() {
 }
 
 bool isAvailable() { return !ffmpegPath().isEmpty(); }
+
+bool hasSubtitlesFilter() {
+  // A static local starts once, also when several workers call this.
+  static const bool found = [] {
+    const QString ffmpeg = ffmpegPath();
+    if (ffmpeg.isEmpty())
+      return false;
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(ffmpeg, {"-hide_banner", "-h", "filter=subtitles"});
+    if (!proc.waitForFinished(10000)) {
+      proc.kill();
+      return false;
+    }
+    const QString out = QString::fromLocal8Bit(proc.readAll());
+    return !out.contains("Unknown filter") && out.contains("subtitles");
+  }();
+  return found;
+}
+
+QString subtitlesFilterHint() {
+  QString hint = QString("This ffmpeg (%1) has no libass, so it cannot burn "
+                         "subtitles into the video. Install an ffmpeg with "
+                         "libass and put it first on PATH, or turn off hard "
+                         "subtitles.")
+                     .arg(ffmpegPath());
+#ifdef Q_OS_MACOS
+  hint += " On macOS, Homebrew 'ffmpeg-full' has libass.";
+#endif
+  return hint;
+}
 
 QString installHint() {
 #ifdef Q_OS_WIN

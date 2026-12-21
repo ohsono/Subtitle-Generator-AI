@@ -59,6 +59,8 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
   }
 
   emit progress(10);
+  // The end of the ffmpeg output. It holds the reason when ffmpeg fails.
+  QString tail;
   while (proc.state() == QProcess::Running) {
     if (m_cancelled) {
       proc.kill();
@@ -66,15 +68,23 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
       return false;
     }
     QString out = QString::fromLocal8Bit(proc.readAll());
-    if (!out.isEmpty())
+    if (!out.isEmpty()) {
       emit logMessage(out.trimmed().right(120));
+      tail = (tail + out).right(4000);
+    }
     proc.waitForFinished(300);
   }
+  tail = (tail + QString::fromLocal8Bit(proc.readAll())).right(4000);
 
-  if (proc.exitCode() != 0) {
-    QString err = QString::fromLocal8Bit(proc.readAll());
-    emit failed(QString("FFmpeg embed failed (code %1)").arg(proc.exitCode()));
-    emit logMessage(err.right(200));
+  if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+    QStringList lines = tail.split('\n', Qt::SkipEmptyParts);
+    for (QString &l : lines)
+      l = l.trimmed();
+    lines.removeAll(QString());
+    emit logMessage(tail.right(400));
+    emit failed(QString("FFmpeg exited with code %1: %2")
+                    .arg(proc.exitCode())
+                    .arg(lines.mid(qMax(0, lines.size() - 2)).join(" ")));
     return false;
   }
 

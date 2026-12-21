@@ -42,6 +42,14 @@ void ProcessingWorker::run() {
     LOG_ERROR("FFmpeg not found. " + FfmpegLocator::installHint());
     return;
   }
+  // Hard subtitles need the libass 'subtitles' filter. Without this check,
+  // the job did all the work, then the embed failed and the job still
+  // showed "finished".
+  if (m_job.embedSubtitles && !FfmpegLocator::hasSubtitlesFilter()) {
+    emit failed(m_job.id, FfmpegLocator::subtitlesFilterHint());
+    LOG_ERROR(FfmpegLocator::subtitlesFilterHint());
+    return;
+  }
 
   emit progress(m_job.id, 1, "Extracting audio");
   if (!extractAudio(tempWav))
@@ -129,15 +137,28 @@ void ProcessingWorker::run() {
     connect(&embedder, &VideoEmbedder::progress, [this](int p) {
       emit progress(m_job.id, 92 + p * 7 / 100, "Embedding");
     });
+    QString embedError;
+    connect(&embedder, &VideoEmbedder::failed,
+            [&embedError](const QString &err) { embedError = err; });
+    bool embedded = false;
     if (m_job.embedSubtitles) {
       emit progress(m_job.id, 90, "Embedding Hard Subtitles");
-      embedder.embed(m_job.inputPath, m_job.outputSrtPath,
-                     m_job.outputVideoPath, m_job, EmbedMode::HardSub);
+      embedded = embedder.embed(m_job.inputPath, m_job.outputSrtPath,
+                                m_job.outputVideoPath, m_job,
+                                EmbedMode::HardSub);
     } else {
       // Generate soft sub (muxing tracks)
       emit progress(m_job.id, 90, "Embedding Soft Subtitles");
-      embedder.embed(m_job.inputPath, m_job.outputSrtPath,
-                     m_job.outputVideoPath, m_job, EmbedMode::SoftSub);
+      embedded = embedder.embed(m_job.inputPath, m_job.outputSrtPath,
+                                m_job.outputVideoPath, m_job,
+                                EmbedMode::SoftSub);
+    }
+    if (!embedded) {
+      QFile::remove(tempWav);
+      emit failed(m_job.id,
+                  QString("Embedding failed: %1. The subtitles were saved to %2")
+                      .arg(embedError, m_job.outputSrtPath));
+      return;
     }
   }
 

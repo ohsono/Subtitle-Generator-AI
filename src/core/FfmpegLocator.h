@@ -23,6 +23,14 @@ QString ffprobePath();
 // True when a usable ffmpeg executable is available.
 bool isAvailable();
 
+// True when ffmpeg has the 'subtitles' filter, which hard subtitles need.
+// ffmpeg has this filter only when it is built with libass. The first call
+// runs ffmpeg once. Later calls use the same result.
+bool hasSubtitlesFilter();
+
+// A message for the user when hasSubtitlesFilter() is false.
+QString subtitlesFilterHint();
+
 // A human-readable, actionable message explaining how to install ffmpeg on the
 // current platform. Shown to the user when ffmpeg is missing.
 QString installHint();
