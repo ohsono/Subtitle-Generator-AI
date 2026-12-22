@@ -1,67 +1,31 @@
 #include "LlmTranslator.h"
+#include "HttpJson.h"
 #include "TranslationEngine.h"
-#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QNetworkReply>
-#include <QNetworkRequest>
 #include <QSet>
-#include <QTimer>
-#include <QUrl>
 
 namespace {
 
-// Waits for the reply. Returns false if cancel() became true first: the
-// request is then aborted.
-bool waitFor(QNetworkReply *reply, const std::function<bool()> &cancel) {
-  bool stopped = false;
-  if (!reply->isFinished()) {
-    QEventLoop loop;
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QTimer poll;
-    if (cancel) {
-      QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-        if (cancel()) {
-          stopped = true;
-          reply->abort();
-        }
-      });
-      poll.start(100);
-    }
-    loop.exec();
-  }
-  return !stopped;
-}
-
-bool timedOut(const QNetworkReply *reply) {
-  return reply->error() == QNetworkReply::OperationCanceledError ||
-         reply->error() == QNetworkReply::TimeoutError;
-}
-
-int httpStatus(const QNetworkReply *reply) {
-  return reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-}
-
 // The reason for a failed request. It contains no subtitle text.
-QString failureReason(const QNetworkReply *reply, const QByteArray &data) {
-  const int status = httpStatus(reply);
-  if (status == 401 || status == 403)
+QString failureReason(const Http::Result &r) {
+  if (r.status == 401 || r.status == 403)
     return QString("the server refused the API key (HTTP %1). Set the API key "
                    "in Settings or in the environment variable "
                    "SGA_LLM_API_KEY")
-        .arg(status);
+        .arg(r.status);
   // OpenAI and vLLM send {"error": {"message": ...}}, Ollama sends
   // {"error": "..."}.
-  const QJsonValue error = QJsonDocument::fromJson(data).object().value("error");
+  const QJsonValue error = r.json().value("error");
   const QString message = error.isObject()
                               ? error.toObject().value("message").toString()
                               : error.toString();
   if (!message.isEmpty())
-    return status > 0 ? QString("%1 (HTTP %2)").arg(message).arg(status)
-                      : message;
-  if (status > 0 && status != 200)
-    return QString("HTTP %1").arg(status);
-  return reply->errorString();
+    return r.status > 0 ? QString("%1 (HTTP %2)").arg(message).arg(r.status)
+                        : message;
+  if (r.status > 0 && r.status != 200)
+    return QString("HTTP %1").arg(r.status);
+  return r.errorString;
 }
 
 QString systemPrompt(const QString &source, const QString &target) {
@@ -109,12 +73,7 @@ void LlmTranslator::setEndpoint(const QString &url) {
 void LlmTranslator::setApiKey(const QString &key) { m_apiKey = key.trimmed(); }
 
 QNetworkRequest LlmTranslator::request(const QString &path) const {
-  QNetworkRequest r(QUrl(m_endpoint + path));
-  r.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-  if (!m_apiKey.isEmpty())
-    r.setRawHeader("Authorization", ("Bearer " + m_apiKey).toUtf8());
-  r.setTransferTimeout(m_timeoutMs);
-  return r;
+  return Http::jsonRequest(m_endpoint + path, m_apiKey, m_timeoutMs);
 }
 
 bool LlmTranslator::checkServer() {
@@ -126,30 +85,23 @@ bool LlmTranslator::checkServer() {
   }
   QNetworkRequest req = request("/models");
   req.setTransferTimeout(qMin(m_timeoutMs, 5000));
-  QNetworkReply *reply = m_net.get(req);
-  if (!waitFor(reply, m_cancelCheck)) {
+  const Http::Result r = Http::get(m_net, req, m_cancelCheck);
+  if (r.cancelled) {
     m_lastError = "Cancelled";
-    reply->deleteLater();
     return false;
   }
-  const QByteArray data = reply->readAll();
-  const bool ok =
-      reply->error() == QNetworkReply::NoError && httpStatus(reply) == 200;
-  if (!ok) {
+  if (!r.ok()) {
     const QString reason =
-        timedOut(reply) ? QString("no answer in 5 s") : failureReason(reply, data);
+        r.timedOut() ? QString("no answer in 5 s") : failureReason(r);
     m_lastError = QString("Cannot use the LLM server at %1 (%2). Start the "
                           "server, check the endpoint and the API key, or "
                           "turn off Translation.")
                       .arg(m_endpoint, reason);
-    reply->deleteLater();
     return false;
   }
-  reply->deleteLater();
 
   QStringList ids;
-  for (const QJsonValue &m :
-       QJsonDocument::fromJson(data).object().value("data").toArray())
+  for (const QJsonValue &m : r.json().value("data").toArray())
     ids << m.toObject().value("id").toString();
   if (!ids.contains(m_model.trimmed())) {
     m_lastError =
@@ -195,31 +147,26 @@ bool LlmTranslator::ask(const QList<int> &ids,
     m_lastError = "Cancelled";
     return false;
   }
-  QNetworkReply *reply = m_net.post(
-      request("/chat/completions"),
-      QJsonDocument(body).toJson(QJsonDocument::Compact));
-  const bool answered = waitFor(reply, m_cancelCheck);
+  const Http::Result r =
+      Http::post(m_net, request("/chat/completions"),
+                 QJsonDocument(body).toJson(QJsonDocument::Compact),
+                 m_cancelCheck);
   ++m_stats.requests;
-  if (!answered) {
+  if (r.cancelled) {
     m_lastError = "Cancelled";
-    reply->deleteLater();
     return false;
   }
-  const QByteArray data = reply->readAll();
-  if (reply->error() != QNetworkReply::NoError || httpStatus(reply) != 200) {
-    m_lastError =
-        timedOut(reply)
-            ? QString("No answer from the LLM server at %1 in %2 s")
-                  .arg(m_endpoint)
-                  .arg(m_timeoutMs / 1000.0)
-            : QString("The LLM server at %1 failed: %2")
-                  .arg(m_endpoint, failureReason(reply, data));
-    reply->deleteLater();
+  if (!r.ok()) {
+    m_lastError = r.timedOut()
+                      ? QString("No answer from the LLM server at %1 in %2 s")
+                            .arg(m_endpoint)
+                            .arg(m_timeoutMs / 1000.0)
+                      : QString("The LLM server at %1 failed: %2")
+                            .arg(m_endpoint, failureReason(r));
     return false;
   }
-  reply->deleteLater();
 
-  const QJsonObject obj = QJsonDocument::fromJson(data).object();
+  const QJsonObject obj = r.json();
   const QJsonObject usage = obj.value("usage").toObject();
   m_stats.promptTokens += usage.value("prompt_tokens").toInteger();
   m_stats.completionTokens += usage.value("completion_tokens").toInteger();
