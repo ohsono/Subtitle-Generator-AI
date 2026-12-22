@@ -80,8 +80,9 @@ deps:
 
 transcribe: $(TRANSCRIBE_DIR)/CMakeLists.txt
 
-# The repo records transcribe.cpp as a gitlink without a .gitmodules entry, so
-# `git submodule update` can't fetch it; pull the pinned commit directly.
+# Pull the pinned commit directly. This works also in a copy of the repo
+# that has no submodule configuration (`git submodule update --init` also
+# works, with .gitmodules).
 $(TRANSCRIBE_DIR)/CMakeLists.txt:
 	rm -rf $(TRANSCRIBE_DIR)
 	git init -q $(TRANSCRIBE_DIR)
