@@ -71,6 +71,7 @@ set(SOURCES
     src/core/SubtitleLayout.cpp
     src/core/TranslationEngine.cpp
     src/core/LlmTranslator.cpp
+    src/core/HttpJson.cpp
     src/core/SubtitleWriter.cpp
     src/core/VideoEmbedder.cpp
     src/pipeline/JobQueue.cpp
@@ -105,6 +106,7 @@ set(HEADERS
     src/core/SubtitleLayout.h
     src/core/TranslationEngine.h
     src/core/LlmTranslator.h
+    src/core/HttpJson.h
     src/core/SubtitleWriter.h
     src/core/VideoEmbedder.h
     src/pipeline/Job.h
@@ -291,11 +293,13 @@ if(SGA_BUILD_TESTS)
         SOURCES src/pipeline/JobQueue.cpp src/pipeline/JobQueue.h)
     sga_add_test(tst_translation LABEL unit
         SOURCES src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/HttpJson.cpp src/core/HttpJson.h
                 tests/FakeTranslateServer.h
         LIBS Qt6::Network)
     sga_add_test(tst_llmtranslation LABEL unit
         SOURCES src/core/LlmTranslator.cpp src/core/LlmTranslator.h
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/HttpJson.cpp src/core/HttpJson.h
                 tests/FakeTranslateServer.h
         LIBS Qt6::Network)
     sga_add_test(tst_settings LABEL unit
@@ -309,6 +313,7 @@ if(SGA_BUILD_TESTS)
                 src/core/AudioPieces.cpp src/core/AudioPieces.h
                 src/core/CueBuilder.cpp
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/HttpJson.cpp src/core/HttpJson.h
                 src/logging/Logger.cpp src/logging/Logger.h
         LIBS Qt6::Widgets Qt6::Network transcribe)
     set_tests_properties(tst_settings PROPERTIES
@@ -336,6 +341,7 @@ if(SGA_BUILD_TESTS)
                 src/core/MediaProbe.cpp src/core/MediaProbe.h
                 src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/HttpJson.cpp src/core/HttpJson.h
                 src/core/LlmTranslator.cpp src/core/LlmTranslator.h
                 src/core/SubtitleWriter.cpp src/core/SubtitleWriter.h
                 src/core/VideoEmbedder.cpp src/core/VideoEmbedder.h

@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/CueBuilder.h"
 #include "Job.h"
 #include <QObject>
 #include <QRunnable>
@@ -26,11 +27,25 @@ signals:
   void failed(int jobId, const QString &error);
 
 private:
+  // The steps of run(), in sequence.
+  // An empty string if the translation settings can be used, else the
+  // problem. It asks the translation server, so it runs before the
+  // transcription.
+  QString translationSettingsProblem() const;
+  CueLimits cueLimitsForJob() const;
+  // Emits failed() itself on a failure.
   bool extractAudio(const QString &tempWav);
-  bool transcribe(const QString &wavPath, QStringList &segments);
-  bool translate(QStringList &segments);
-  bool writeSrt(const QStringList &segments);
-  bool embedSubtitles();
+  bool transcribe(const QString &wavPath, const CueLimits &cueLimits,
+                  QList<TranscriptSegment> &segments, QString &warning,
+                  QString &error);
+  // Returns an empty string, or the translation error.
+  QString translate(QList<TranscriptSegment> &segments);
+  bool writeSrt(const QList<TranscriptSegment> &segments);
+  // Returns an empty string, or the problem with the embed.
+  QString embed();
+
+  bool translates() const;
+  bool translatesWith(TranslationMethod method) const;
 
   bool cancelled() const { return m_cancel->load(); }
 

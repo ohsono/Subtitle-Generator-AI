@@ -17,6 +17,7 @@
 #include <QJsonArray>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -135,6 +136,7 @@ private slots:
   void nanoTranscribesWithCueRules();
   void nanoRetriesWithVad();
   void stopRunningJob();
+  void tempAudioIsRemoved();
   void stopQueuedJob();
   void stopAllThenNewBatchRuns();
   void pauseHoldsQueueUntilResume();
@@ -311,6 +313,38 @@ void TstPipeline::stopRunningJob() {
   QCOMPARE(r.result.value(first), QString("cancelled"));
   QCOMPARE(r.result.value(jobs[1].id), QString("finished"));
   QVERIFY(!QFile::exists(jobs[0].outputSrtPath));
+}
+
+// The worker writes the audio to a temporary WAV file. The file must not
+// stay after a job that finishes or a job that the user stops.
+void TstPipeline::tempAudioIsRemoved() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  const QList<Job> jobs = makeJobs(2, m);
+  const int stopped = jobs[0].id;
+  // Stop the first job when its transcription starts, after the extraction.
+  QObject::connect(&bp, &BatchProcessor::jobProgress, &bp,
+                   [&bp, stopped](int id, int, const QString &stage) {
+                     if (id == stopped && stage.startsWith("Transcribing"))
+                       bp.cancelJob(id);
+                   });
+  for (const Job &j : jobs)
+    q.enqueue(j);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(stopped), QString("cancelled"));
+  QCOMPARE(r.result.value(jobs[1].id), QString("finished"));
+  const QString dir =
+      QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
+      "/SubtitleGeneratorAI";
+  for (const Job &j : jobs) {
+    const QString wav = QString("%1/job_%2.wav").arg(dir).arg(j.id);
+    QVERIFY2(!QFile::exists(wav), qPrintable(wav));
+  }
 }
 
 void TstPipeline::stopQueuedJob() {

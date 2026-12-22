@@ -1,10 +1,9 @@
 #include "TranslationEngine.h"
-#include <QEventLoop>
+#include "HttpJson.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QTimer>
 #include <QUrl>
 
 
@@ -54,51 +53,26 @@ bool TranslationEngine::translate(QList<TranscriptSegment> &segments,
 
 bool TranslationEngine::translateText(const QString &text, const QString &src,
                                       const QString &tgt, QString &out) {
-  QUrl url(m_endpoint + "/translate");
-  QNetworkRequest request(url);
-  request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-  if (!m_apiKey.isEmpty())
-    request.setRawHeader("Authorization", ("Bearer " + m_apiKey).toUtf8());
-
+  const QString url = m_endpoint + "/translate";
   QJsonObject body;
   body["q"] = text;
   body["source"] = src.isEmpty() ? "auto" : src;
   body["target"] = tgt;
   body["format"] = "text";
 
-  request.setTransferTimeout(m_timeoutMs);
-  QByteArray payload = QJsonDocument(body).toJson();
-  QNetworkReply *reply = m_net.post(request, payload);
-
-  // Wait for the reply. Abort the request if the job is cancelled.
-  bool stopped = false;
-  QEventLoop loop;
-  QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-  QTimer poll;
-  if (m_cancelCheck) {
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
-      if (m_cancelCheck()) {
-        stopped = true;
-        reply->abort();
-      }
-    });
-    poll.start(100);
-  }
-  if (!reply->isFinished())
-    loop.exec();
-  if (stopped) {
+  const Http::Result r =
+      Http::post(m_net, Http::jsonRequest(url, m_apiKey, m_timeoutMs),
+                 QJsonDocument(body).toJson(), m_cancelCheck);
+  if (r.cancelled) {
     m_lastError = "Cancelled";
-    reply->deleteLater();
     return false;
   }
-
-  const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
-  bool ok = false;
-  if (reply->error() == QNetworkReply::NoError &&
-      obj.contains("translatedText")) {
+  const QJsonObject obj = r.json();
+  if (r.error == QNetworkReply::NoError && obj.contains("translatedText")) {
     out = obj.value("translatedText").toString();
-    ok = true;
-  } else if (reply->rawHeader("Server").startsWith("AirTunes")) {
+    return true;
+  }
+  if (r.server.startsWith("AirTunes")) {
     // macOS AirPlay Receiver listens on port 5000, LibreTranslate's default,
     // and answers every request with 403.
     m_lastError =
@@ -107,53 +81,41 @@ bool TranslationEngine::translateText(const QString &text, const QString &src,
                 "as the API endpoint in Settings, or turn off AirPlay Receiver "
                 "in System Settings > General > AirDrop & Handoff")
             .arg(m_endpoint);
-  } else if (reply->error() == QNetworkReply::OperationCanceledError ||
-             reply->error() == QNetworkReply::TimeoutError) {
+  } else if (r.timedOut()) {
     m_lastError = QString("No answer from %1 in %2 s")
                       .arg(m_endpoint)
                       .arg(m_timeoutMs / 1000.0);
   } else if (obj.contains("error")) {
-    m_lastError = QString("%1 (%2)").arg(obj.value("error").toString(),
-                                         reply->errorString());
-  } else if (reply->error() != QNetworkReply::NoError) {
-    m_lastError = reply->errorString();
+    m_lastError =
+        QString("%1 (%2)").arg(obj.value("error").toString(), r.errorString);
+  } else if (r.error != QNetworkReply::NoError) {
+    m_lastError = r.errorString;
   } else {
-    m_lastError = QString("Unexpected response from %1").arg(url.toString());
+    m_lastError = QString("Unexpected response from %1").arg(url);
   }
-
-  reply->deleteLater();
-  return ok;
+  return false;
 }
 
 bool TranslationEngine::checkServer() {
   m_lastError.clear();
   QNetworkRequest request(QUrl(m_endpoint + "/languages"));
   request.setTransferTimeout(qMin(m_timeoutMs, 5000));
-  QNetworkReply *reply = m_net.get(request);
-  QEventLoop loop;
-  QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-  loop.exec();
-
-  const int status =
-      reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-  bool ok = reply->error() == QNetworkReply::NoError && status == 200;
-  if (!ok) {
-    QString reason;
-    if (reply->rawHeader("Server").startsWith("AirTunes"))
-      reason = "it is macOS AirPlay Receiver, not a translation server";
-    else if (reply->error() == QNetworkReply::OperationCanceledError ||
-             reply->error() == QNetworkReply::TimeoutError)
-      reason = "no answer in 5 s";
-    else
-      reason = reply->errorString();
-    m_lastError =
-        QString("Cannot use the translation server at %1 (%2). Start "
-                "LibreTranslate, for example 'libretranslate --port 5001', "
-                "or select the Whisper method, or turn off Translation.")
-            .arg(m_endpoint, reason);
-  }
-  reply->deleteLater();
-  return ok;
+  const Http::Result r = Http::get(m_net, request);
+  if (r.ok())
+    return true;
+  QString reason;
+  if (r.server.startsWith("AirTunes"))
+    reason = "it is macOS AirPlay Receiver, not a translation server";
+  else if (r.timedOut())
+    reason = "no answer in 5 s";
+  else
+    reason = r.errorString;
+  m_lastError =
+      QString("Cannot use the translation server at %1 (%2). Start "
+              "LibreTranslate, for example 'libretranslate --port 5001', "
+              "or select the Whisper method, or turn off Translation.")
+          .arg(m_endpoint, reason);
+  return false;
 }
 
 QStringList TranslationEngine::supportedLanguages() {
