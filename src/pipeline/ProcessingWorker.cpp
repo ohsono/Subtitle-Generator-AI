@@ -171,8 +171,12 @@ void ProcessingWorker::run() {
     emit progress(m_job.id, 86, "Translating");
     LlmTranslator translator;
     configure(translator, m_job);
+    translator.setCancelCheck([this] { return cancelled(); });
     connect(&translator, &LlmTranslator::logMessage,
             [](const QString &msg) { LOG_INFO(msg); });
+    connect(&translator, &LlmTranslator::progress, [this](int p) {
+      emit progress(m_job.id, 86 + p * 2 / 100, "Translating");
+    });
     if (!translator.translate(segments, m_job.sourceLanguage,
                               m_job.targetLanguage))
       translationError = translator.lastError();
@@ -181,8 +185,12 @@ void ProcessingWorker::run() {
     TranslationEngine translator;
     if (!m_job.translationEndpoint.isEmpty())
       translator.setEndpoint(m_job.translationEndpoint);
+    translator.setCancelCheck([this] { return cancelled(); });
     connect(&translator, &TranslationEngine::logMessage,
             [](const QString &msg) { LOG_INFO(msg); });
+    connect(&translator, &TranslationEngine::progress, [this](int p) {
+      emit progress(m_job.id, 86 + p * 2 / 100, "Translating");
+    });
     // Keep going on failure so the transcription is not lost, but report the
     // job as failed at the end instead of silently shipping untranslated text.
     if (!translator.translate(segments, m_job.sourceLanguage,

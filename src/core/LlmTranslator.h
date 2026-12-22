@@ -4,6 +4,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
+#include <functional>
 
 // Translates subtitles with an OpenAI-compatible LLM server (for example
 // vLLM, Ollama or llama.cpp) through POST <endpoint>/chat/completions.
@@ -39,6 +40,12 @@ public:
   void setThinkingOff(bool off) { m_thinkingOff = off; }
   // A request with no answer in this time fails. The default is 300 s.
   void setTimeoutMs(int ms) { m_timeoutMs = ms; }
+  // The translator calls it between requests and while it waits for a
+  // reply. If it returns true, the translator stops at once, and
+  // translate() returns false with lastError() "Cancelled".
+  void setCancelCheck(std::function<bool()> check) {
+    m_cancelCheck = std::move(check);
+  }
 
   // Asks the server for its models (GET <endpoint>/models). Returns false
   // with lastError() set if the server does not answer, or if the model is
@@ -79,6 +86,7 @@ private:
   QString m_model;
   bool m_thinkingOff = false;
   int m_timeoutMs = 300000;
+  std::function<bool()> m_cancelCheck;
   QString m_lastError;
   Stats m_stats;
 };

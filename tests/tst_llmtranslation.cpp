@@ -3,6 +3,8 @@
 #include "FakeTranslateServer.h"
 #include "core/LlmTranslator.h"
 #include <QJsonArray>
+#include <QTimer>
+#include <atomic>
 #include <QtTest>
 
 using Request = FakeTranslateServer::Request;
@@ -32,6 +34,8 @@ private slots:
   void checkServerFailsWhenRefused();
   void checkServerGivesKeyHint();
   void languageNameOfCode();
+  void cancelStopsBetweenBatches();
+  void cancelStopsRequestInFlight();
 };
 
 static QList<TranscriptSegment> cues(int n, const QString &prefix = "src") {
@@ -409,6 +413,46 @@ void TstLlmTranslation::languageNameOfCode() {
   QCOMPARE(LlmTranslator::languageName("en"), QString("English"));
   QCOMPARE(LlmTranslator::languageName("auto"), QString());
   QCOMPARE(LlmTranslator::languageName("xx"), QString());
+}
+
+void TstLlmTranslation::cancelStopsBetweenBatches() {
+  FakeTranslateServer server;
+  server.handler = [](const Request &r) { return translateAll(r); };
+  LlmTranslator t;
+  setUp(t, server);
+  bool stop = false;
+  t.setCancelCheck([&stop] { return stop; });
+  // The user stops the job after the first batch.
+  connect(&t, &LlmTranslator::progress, [&stop](int) { stop = true; });
+  auto segs = cues(LlmTranslator::kBatchSize * 3);
+  QVERIFY(!t.translate(segs, "ja", "en"));
+  QCOMPARE(server.requests.size(), 1);
+  QCOMPARE(t.lastError(), QString("Cancelled"));
+  QCOMPARE(segs[0].text, QString("EN:src 1"));
+  QCOMPARE(segs[LlmTranslator::kBatchSize].text,
+           QString("src %1").arg(LlmTranslator::kBatchSize + 1));
+}
+
+void TstLlmTranslation::cancelStopsRequestInFlight() {
+  FakeTranslateServer server;
+  server.handler = [](const Request &) {
+    Reply rep;
+    rep.noReply = true;
+    return rep;
+  };
+  LlmTranslator t;
+  setUp(t, server);
+  t.setTimeoutMs(30000);
+  std::atomic<bool> stop{false};
+  t.setCancelCheck([&stop] { return stop.load(); });
+  QTimer::singleShot(200, [&stop] { stop = true; });
+  QElapsedTimer timer;
+  timer.start();
+  auto segs = cues(2);
+  QVERIFY(!t.translate(segs, "ja", "en"));
+  QVERIFY2(timer.elapsed() < 3000, qPrintable(QString::number(timer.elapsed())));
+  QCOMPARE(t.lastError(), QString("Cancelled"));
+  QCOMPARE(segs[0].text, QString("src 1"));
 }
 
 QTEST_GUILESS_MAIN(TstLlmTranslation)

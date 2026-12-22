@@ -100,6 +100,7 @@ struct Recorder {
   QList<int> started;
   QMap<int, QString> result; // "finished", "failed: ..." or "cancelled"
   QMap<int, QString> warning;
+  QList<QPair<int, QString>> progress; // Percent and stage of each update.
   int completions = 0;
 
   explicit Recorder(BatchProcessor &bp) {
@@ -109,6 +110,10 @@ struct Recorder {
                      [this](int id, const QString &) { result[id] = "finished"; });
     QObject::connect(&bp, &BatchProcessor::jobFailed,
                      [this](int id, const QString &e) { result[id] = "failed: " + e; });
+    QObject::connect(&bp, &BatchProcessor::jobProgress,
+                     [this](int, int p, const QString &stage) {
+                       progress.append({p, stage});
+                     });
     QObject::connect(&bp, &BatchProcessor::jobWarning,
                      [this](int id, const QString &w) { warning[id] = w; });
     QObject::connect(&bp, &BatchProcessor::jobCancelled,
@@ -138,6 +143,8 @@ private slots:
   void translationFailureKeepsSrt();
   void llmTranslationInJob();
   void llmUnknownModelFailsBeforeTranscription();
+  void stopDuringTranslation();
+  void translationShowsProgress();
   void hardSubtitlesOrClearError();
   void whisperTranslatesToEnglish();
   void whisperMethodNeedsWhisperModel();
@@ -586,6 +593,69 @@ void TstPipeline::llmUnknownModelFailsBeforeTranscription() {
   QCOMPARE(server.requests.size(), 1); // Only the check.
   QVERIFY(!QFile::exists(job.outputSrtPath)); // No transcription ran.
   QVERIFY(t.elapsed() < 5000);
+}
+
+void TstPipeline::stopDuringTranslation() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  const int id = job.id;
+  // The server never answers a chat request. The user stops the job while
+  // the first request waits.
+  FakeTranslateServer server;
+  server.handler = [&bp, id](const FakeTranslateServer::Request &req) {
+    if (req.path == "/v1/models")
+      return fakeLlm(req, {"test-model"});
+    bp.cancelJob(id);
+    FakeTranslateServer::Reply rep;
+    rep.noReply = true;
+    return rep;
+  };
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  q.enqueue(job);
+  bp.start(1);
+  // The request timeout is 300 s. The stop must not wait for it.
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 60000);
+  QCOMPARE(r.result.value(id), QString("cancelled"));
+  QVERIFY(!QFile::exists(job.outputSrtPath));
+}
+
+void TstPipeline::translationShowsProgress() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &r) {
+    return fakeLlm(r, {"test-model"});
+  };
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+  // The end of the translation shows as 88 %, before "Writing SRT".
+  QVERIFY(r.progress.contains(qMakePair(88, QString("Translating"))));
+  int last = 0;
+  for (const auto &p : std::as_const(r.progress)) {
+    QVERIFY2(p.first >= last, qPrintable(p.second));
+    last = p.first;
+  }
 }
 
 void TstPipeline::hardSubtitlesOrClearError() {

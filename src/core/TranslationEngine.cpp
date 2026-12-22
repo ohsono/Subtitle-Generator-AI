@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QTimer>
 #include <QUrl>
 
 
@@ -28,6 +29,11 @@ bool TranslationEngine::translate(QList<TranscriptSegment> &segments,
 
   m_lastError.clear();
   for (int i = 0; i < segments.size(); ++i) {
+    if (m_cancelCheck && m_cancelCheck()) {
+      m_lastError = "Cancelled";
+      emit logMessage("Translation cancelled");
+      return false;
+    }
     TranscriptSegment &seg = segments[i];
     QString translated;
     if (!translateText(seg.text, sourceLang, targetLang, translated)) {
@@ -64,9 +70,27 @@ bool TranslationEngine::translateText(const QString &text, const QString &src,
   QByteArray payload = QJsonDocument(body).toJson();
   QNetworkReply *reply = m_net.post(request, payload);
 
+  // Wait for the reply. Abort the request if the job is cancelled.
+  bool stopped = false;
   QEventLoop loop;
   QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-  loop.exec();
+  QTimer poll;
+  if (m_cancelCheck) {
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+      if (m_cancelCheck()) {
+        stopped = true;
+        reply->abort();
+      }
+    });
+    poll.start(100);
+  }
+  if (!reply->isFinished())
+    loop.exec();
+  if (stopped) {
+    m_lastError = "Cancelled";
+    reply->deleteLater();
+    return false;
+  }
 
   const QJsonObject obj = QJsonDocument::fromJson(reply->readAll()).object();
   bool ok = false;

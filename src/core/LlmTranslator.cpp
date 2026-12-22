@@ -6,16 +6,31 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 
 namespace {
 
-void waitFor(QNetworkReply *reply) {
-  if (reply->isFinished())
-    return;
-  QEventLoop loop;
-  QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-  loop.exec();
+// Waits for the reply. Returns false if cancel() became true first: the
+// request is then aborted.
+bool waitFor(QNetworkReply *reply, const std::function<bool()> &cancel) {
+  bool stopped = false;
+  if (!reply->isFinished()) {
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QTimer poll;
+    if (cancel) {
+      QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+        if (cancel()) {
+          stopped = true;
+          reply->abort();
+        }
+      });
+      poll.start(100);
+    }
+    loop.exec();
+  }
+  return !stopped;
 }
 
 bool timedOut(const QNetworkReply *reply) {
@@ -112,7 +127,11 @@ bool LlmTranslator::checkServer() {
   QNetworkRequest req = request("/models");
   req.setTransferTimeout(qMin(m_timeoutMs, 5000));
   QNetworkReply *reply = m_net.get(req);
-  waitFor(reply);
+  if (!waitFor(reply, m_cancelCheck)) {
+    m_lastError = "Cancelled";
+    reply->deleteLater();
+    return false;
+  }
   const QByteArray data = reply->readAll();
   const bool ok =
       reply->error() == QNetworkReply::NoError && httpStatus(reply) == 200;
@@ -172,11 +191,20 @@ bool LlmTranslator::ask(const QList<int> &ids,
   if (m_thinkingOff)
     body["chat_template_kwargs"] = QJsonObject{{"enable_thinking", false}};
 
+  if (m_cancelCheck && m_cancelCheck()) {
+    m_lastError = "Cancelled";
+    return false;
+  }
   QNetworkReply *reply = m_net.post(
       request("/chat/completions"),
       QJsonDocument(body).toJson(QJsonDocument::Compact));
-  waitFor(reply);
+  const bool answered = waitFor(reply, m_cancelCheck);
   ++m_stats.requests;
+  if (!answered) {
+    m_lastError = "Cancelled";
+    reply->deleteLater();
+    return false;
+  }
   const QByteArray data = reply->readAll();
   if (reply->error() != QNetworkReply::NoError || httpStatus(reply) != 200) {
     m_lastError =
