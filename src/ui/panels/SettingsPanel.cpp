@@ -297,11 +297,14 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     m_methodCombo->setObjectName("methodCombo");
     m_methodCombo->addItem("LibreTranslate server", "libretranslate");
     m_methodCombo->addItem("Whisper (speech to English)", "whisper");
+    m_methodCombo->addItem("LLM server (OpenAI-compatible)", "llm");
     m_methodCombo->setToolTip(
         "LibreTranslate: the app sends the text of each cue to the server at "
         "the API Endpoint. Any target language that the server has.\n"
         "Whisper: a multilingual Whisper model translates the speech to "
-        "English. No server. Target English only.");
+        "English. No server. Target English only.\n"
+        "LLM server: the app sends 25 cues in each request to an "
+        "OpenAI-compatible server (vLLM, Ollama, llama.cpp).");
     cl->addLayout(formRow(card, "Method:", m_methodCombo, true));
 
     m_srcLangCombo = new QComboBox(card);
@@ -317,17 +320,62 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     m_tgtLangCombo->setCurrentText("English");
     cl->addLayout(formRow(card, "Target Lang:", m_tgtLangCombo, true));
 
-    m_endpointEdit = new QLineEdit(card);
+    m_libreBox = new QWidget(card);
+    m_libreBox->setObjectName("libreTranslateBox");
+    auto *libreLayout = new QVBoxLayout(m_libreBox);
+    libreLayout->setContentsMargins(0, 0, 0, 0);
+    m_endpointEdit = new QLineEdit(m_libreBox);
     m_endpointEdit->setObjectName("endpointEdit");
     m_endpointEdit->setPlaceholderText("http://127.0.0.1:5001");
     m_endpointEdit->setText("http://127.0.0.1:5001");
-    cl->addLayout(formRow(card, "API Endpoint:", m_endpointEdit, true));
+    libreLayout->addLayout(
+        formRow(m_libreBox, "API Endpoint:", m_endpointEdit, true));
+    cl->addWidget(m_libreBox);
+
+    m_llmBox = new QWidget(card);
+    m_llmBox->setObjectName("llmBox");
+    auto *llmLayout = new QVBoxLayout(m_llmBox);
+    llmLayout->setContentsMargins(0, 0, 0, 0);
+    llmLayout->setSpacing(12);
+    m_llmEndpointEdit = new QLineEdit(m_llmBox);
+    m_llmEndpointEdit->setObjectName("llmEndpointEdit");
+    m_llmEndpointEdit->setPlaceholderText("http://127.0.0.1:8000/v1");
+    m_llmEndpointEdit->setText("http://127.0.0.1:8000/v1");
+    m_llmEndpointEdit->setToolTip("The base URL of the API, with /v1. "
+                                  "Ollama: http://127.0.0.1:11434/v1");
+    llmLayout->addLayout(
+        formRow(m_llmBox, "LLM Endpoint:", m_llmEndpointEdit, true));
+    m_llmModelEdit = new QLineEdit(m_llmBox);
+    m_llmModelEdit->setObjectName("llmModelEdit");
+    m_llmModelEdit->setPlaceholderText("a name from GET /v1/models");
+    llmLayout->addLayout(formRow(m_llmBox, "Model:", m_llmModelEdit, true));
+    m_llmKeyEdit = new QLineEdit(m_llmBox);
+    m_llmKeyEdit->setObjectName("llmApiKeyEdit");
+    m_llmKeyEdit->setEchoMode(QLineEdit::Password);
+    m_llmKeyEdit->setPlaceholderText("empty: SGA_LLM_API_KEY or no key");
+    m_llmKeyEdit->setToolTip(
+        "The app does not save the key. If the field is empty, the app uses "
+        "the environment variable SGA_LLM_API_KEY.");
+    llmLayout->addLayout(formRow(m_llmBox, "API Key:", m_llmKeyEdit, true));
+    m_llmThinkingCheck = new QCheckBox("Turn off model thinking", m_llmBox);
+    m_llmThinkingCheck->setObjectName("llmThinkingCheck");
+    m_llmThinkingCheck->setChecked(true);
+    m_llmThinkingCheck->setToolTip(
+        "Sends chat_template_kwargs {\"enable_thinking\": false}. Qwen3 models "
+        "then answer fast. Clear it if the server refuses the field.");
+    llmLayout->addWidget(m_llmThinkingCheck);
+    cl->addWidget(m_llmBox);
+    connect(m_methodCombo, &QComboBox::currentIndexChanged, this,
+            &SettingsPanel::updateMethodFields);
+    updateMethodFields();
 
     auto *hint = new QLabel(
         "LibreTranslate method: start a LibreTranslate server, e.g. "
         "libretranslate --port 5001 (port 5000 is taken by AirPlay on macOS). "
         "Whisper method: select a multilingual Whisper model (not .en) and "
-        "the target English. It needs no server.",
+        "the target English. It needs no server. "
+        "LLM method: start an OpenAI-compatible server, for example vLLM or "
+        "Ollama, and set its endpoint and model.",
         card);
     hint->setStyleSheet("color:#6E6E6E; font-size:8pt;");
     hint->setWordWrap(true);
@@ -398,6 +446,17 @@ void SettingsPanel::restoreSettings() {
   }
   if (contains(kEndpoint))
     m_endpointEdit->setText(value(kEndpoint).toString());
+  if (contains(kLlmEndpoint))
+    m_llmEndpointEdit->setText(value(kLlmEndpoint).toString());
+  m_llmModelEdit->setText(value(kLlmModel).toString());
+  m_llmThinkingCheck->setChecked(
+      value(kLlmThinkingOff, m_llmThinkingCheck->isChecked()).toBool());
+}
+
+void SettingsPanel::updateMethodFields() {
+  const QString method = translationMethod();
+  m_libreBox->setVisible(method == "libretranslate");
+  m_llmBox->setVisible(method == "llm");
 }
 
 void SettingsPanel::connectSaving() {
@@ -428,6 +487,12 @@ void SettingsPanel::connectSaving() {
   connect(m_tgtLangCombo, &QComboBox::currentTextChanged, this,
           save(kTargetLang));
   connect(m_endpointEdit, &QLineEdit::textChanged, this, save(kEndpoint));
+  connect(m_llmEndpointEdit, &QLineEdit::textChanged, this,
+          save(kLlmEndpoint));
+  connect(m_llmModelEdit, &QLineEdit::textChanged, this, save(kLlmModel));
+  connect(m_llmThinkingCheck, &QCheckBox::toggled, this,
+          save(kLlmThinkingOff));
+  // The API key is not saved.
 }
 
 void SettingsPanel::applyColor(const QString &hex) {
@@ -551,6 +616,21 @@ int SettingsPanel::parallelJobCount() const { return m_parallelSpin->value(); }
 
 QString SettingsPanel::translationMethod() const {
   return m_methodCombo->currentData().toString();
+}
+
+QString SettingsPanel::llmEndpoint() const {
+  return m_llmEndpointEdit->text().trimmed();
+}
+QString SettingsPanel::llmModel() const {
+  return m_llmModelEdit->text().trimmed();
+}
+QString SettingsPanel::llmApiKey() const {
+  const QString typed = m_llmKeyEdit->text().trimmed();
+  return typed.isEmpty() ? qEnvironmentVariable("SGA_LLM_API_KEY").trimmed()
+                         : typed;
+}
+bool SettingsPanel::llmThinkingOff() const {
+  return m_llmThinkingCheck->isChecked();
 }
 
 QString SettingsPanel::translationEndpoint() const {

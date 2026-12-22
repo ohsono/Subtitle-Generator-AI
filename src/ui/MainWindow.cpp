@@ -261,14 +261,22 @@ void MainWindow::onStartProcessing() {
   QList<Job> jobs =
       m_inputPanel->buildJobs(outDir, model, srcLang, tgtLang, translate, embed,
                               fast, font, size, color, outline, align);
-  const QString endpoint = m_settingsPanel->translationEndpoint().trimmed();
+  const QString methodName = m_settingsPanel->translationMethod();
   const TranslationMethod method =
-      m_settingsPanel->translationMethod() == "whisper"
-          ? TranslationMethod::WhisperToEnglish
-          : TranslationMethod::LibreTranslate;
+      methodName == "whisper" ? TranslationMethod::WhisperToEnglish
+      : methodName == "llm"   ? TranslationMethod::LlmServer
+                              : TranslationMethod::LibreTranslate;
+  const QString endpoint = method == TranslationMethod::LlmServer
+                               ? m_settingsPanel->llmEndpoint()
+                               : m_settingsPanel->translationEndpoint().trimmed();
   for (Job &j : jobs) {
     j.translationEndpoint = endpoint;
     j.translationMethod = method;
+    if (method == TranslationMethod::LlmServer) {
+      j.llmModel = m_settingsPanel->llmModel();
+      j.llmApiKey = m_settingsPanel->llmApiKey();
+      j.llmThinkingOff = m_settingsPanel->llmThinkingOff();
+    }
     j.wrapToFrame = wrap;
     m_queue->enqueue(j);
     m_progressPanel->addQueuedJob(j);

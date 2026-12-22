@@ -20,6 +20,7 @@ enum class JobStatus {
 enum class TranslationMethod {
   LibreTranslate,   // Text of each cue to a LibreTranslate server.
   WhisperToEnglish, // Whisper translates the speech to English. No server.
+  LlmServer,        // Batches of cues to an OpenAI-compatible LLM server.
 };
 
 // The output path of a job without the extension: the output folder plus the
@@ -48,6 +49,11 @@ struct Job {
   bool enableTranslation = false;
   QString translationEndpoint;
   TranslationMethod translationMethod = TranslationMethod::LibreTranslate;
+  // For TranslationMethod::LlmServer. translationEndpoint is then the base
+  // URL of the API, for example http://127.0.0.1:8000/v1.
+  QString llmModel;
+  QString llmApiKey;
+  bool llmThinkingOff = true;
   bool embedSubtitles = false;
   bool fastMode = false;
 

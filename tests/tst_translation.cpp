@@ -2,7 +2,9 @@
 // No network access and no real translation server are necessary.
 #include "FakeTranslateServer.h"
 #include "core/TranslationEngine.h"
+#include <QTimer>
 #include <QtTest>
+#include <atomic>
 
 class TstTranslation : public QObject {
   Q_OBJECT
@@ -19,6 +21,8 @@ private slots:
   void checkServerAsksForLanguages();
   void checkServerFailsWhenRefused();
   void checkServerFailsOnHttpError();
+  void cancelStopsBetweenCues();
+  void cancelStopsRequestInFlight();
 };
 
 static QList<TranscriptSegment> cues(const QStringList &texts) {
@@ -197,6 +201,43 @@ void TstTranslation::checkServerFailsOnHttpError() {
   engine.setEndpoint(server.url());
   QVERIFY(!engine.checkServer());
   QVERIFY(!engine.lastError().isEmpty());
+}
+
+void TstTranslation::cancelStopsBetweenCues() {
+  FakeTranslateServer server;
+  TranslationEngine engine;
+  engine.setEndpoint(server.url());
+  bool stop = false;
+  engine.setCancelCheck([&stop] { return stop; });
+  // The user stops the job after the first cue.
+  connect(&engine, &TranslationEngine::progress, [&stop](int) { stop = true; });
+  auto segs = cues({"One.", "Two.", "Three."});
+  QVERIFY(!engine.translate(segs, "en", "es"));
+  QCOMPARE(server.requests.size(), 1);
+  QCOMPARE(engine.lastError(), QString("Cancelled"));
+  QCOMPARE(segs[0].text, QString("[es] One."));
+  QCOMPARE(segs[1].text, QString("Two."));
+}
+
+void TstTranslation::cancelStopsRequestInFlight() {
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &) {
+    FakeTranslateServer::Reply rep;
+    rep.noReply = true;
+    return rep;
+  };
+  TranslationEngine engine;
+  engine.setEndpoint(server.url());
+  engine.setTimeoutMs(30000);
+  std::atomic<bool> stop{false};
+  engine.setCancelCheck([&stop] { return stop.load(); });
+  QTimer::singleShot(200, [&stop] { stop = true; });
+  QElapsedTimer t;
+  t.start();
+  auto segs = cues({"Hello."});
+  QVERIFY(!engine.translate(segs, "en", "es"));
+  QVERIFY2(t.elapsed() < 3000, qPrintable(QString::number(t.elapsed())));
+  QCOMPARE(engine.lastError(), QString("Cancelled"));
 }
 
 QTEST_GUILESS_MAIN(TstTranslation)

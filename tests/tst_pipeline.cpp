@@ -14,6 +14,7 @@
 #include "pipeline/JobQueue.h"
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -99,6 +100,7 @@ struct Recorder {
   QList<int> started;
   QMap<int, QString> result; // "finished", "failed: ..." or "cancelled"
   QMap<int, QString> warning;
+  QList<QPair<int, QString>> progress; // Percent and stage of each update.
   int completions = 0;
 
   explicit Recorder(BatchProcessor &bp) {
@@ -108,6 +110,10 @@ struct Recorder {
                      [this](int id, const QString &) { result[id] = "finished"; });
     QObject::connect(&bp, &BatchProcessor::jobFailed,
                      [this](int id, const QString &e) { result[id] = "failed: " + e; });
+    QObject::connect(&bp, &BatchProcessor::jobProgress,
+                     [this](int, int p, const QString &stage) {
+                       progress.append({p, stage});
+                     });
     QObject::connect(&bp, &BatchProcessor::jobWarning,
                      [this](int id, const QString &w) { warning[id] = w; });
     QObject::connect(&bp, &BatchProcessor::jobCancelled,
@@ -135,6 +141,10 @@ private slots:
   void stopAllWhilePaused();
   void translationInJob();
   void translationFailureKeepsSrt();
+  void llmTranslationInJob();
+  void llmUnknownModelFailsBeforeTranscription();
+  void stopDuringTranslation();
+  void translationShowsProgress();
   void hardSubtitlesOrClearError();
   void whisperTranslatesToEnglish();
   void whisperMethodNeedsWhisperModel();
@@ -474,6 +484,178 @@ void TstPipeline::translationFailureKeepsSrt() {
   QVERIFY2(result.contains("server is down"), qPrintable(result));
   // The untranslated subtitles stay.
   checkSrt(job.outputSrtPath, false);
+}
+
+// The cues (ID to text) in the user message of a chat request.
+static QJsonObject chatCues(const FakeTranslateServer::Request &r) {
+  const QJsonArray msgs = r.body.value("messages").toArray();
+  return QJsonDocument::fromJson(
+             msgs.last().toObject().value("content").toString().toUtf8())
+      .object()
+      .value("cues")
+      .toObject();
+}
+
+// A fake OpenAI-compatible server. GET /v1/models lists the models, and a
+// chat request gets "[fr] <text>" for each cue.
+static FakeTranslateServer::Reply fakeLlm(const FakeTranslateServer::Request &r,
+                                          const QStringList &models) {
+  FakeTranslateServer::Reply rep;
+  if (r.path == "/v1/models") {
+    QJsonArray data;
+    for (const QString &m : models)
+      data.append(QJsonObject{{"id", m}});
+    rep.body["data"] = data;
+    return rep;
+  }
+  const QJsonObject cues = chatCues(r);
+  QJsonObject out;
+  for (auto it = cues.begin(); it != cues.end(); ++it)
+    out[it.key()] = "[fr] " + it.value().toString();
+  const QJsonObject msg{
+      {"role", "assistant"},
+      {"content", QString::fromUtf8(QJsonDocument(out).toJson(QJsonDocument::Compact))}};
+  rep.body["choices"] = QJsonArray{QJsonObject{{"message", msg}}};
+  return rep;
+}
+
+void TstPipeline::llmTranslationInJob() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &r) {
+    return fakeLlm(r, {"test-model"});
+  };
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  job.llmApiKey = "test-key";
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+  // First the server check, then the chat requests.
+  QVERIFY(server.requests.size() >= 2);
+  QCOMPARE(server.requests[0].path, QByteArray("/v1/models"));
+  const auto &chat = server.requests[1];
+  QCOMPARE(chat.path, QByteArray("/v1/chat/completions"));
+  QCOMPARE(chat.headers.value("authorization"), QByteArray("Bearer test-key"));
+  QVERIFY(chat.body.contains("chat_template_kwargs")); // On by default.
+  // The SRT has the translated words of all cues, in the same sequence.
+  QString sent;
+  for (int i = 1; i < server.requests.size(); ++i) {
+    const QJsonObject cues = chatCues(server.requests[i]);
+    QList<int> ids;
+    for (const QString &k : cues.keys())
+      ids << k.toInt();
+    std::sort(ids.begin(), ids.end());
+    for (int id : ids)
+      sent += "[fr] " + cues.value(QString::number(id)).toString() + ' ';
+  }
+  QString error;
+  const QList<Cue> cues = readSrt(job.outputSrtPath, &error);
+  QVERIFY2(error.isEmpty(), qPrintable(error));
+  QVERIFY(!cues.isEmpty());
+  QCOMPARE(words(allText(cues)), words(sent.toLower()));
+}
+
+void TstPipeline::llmUnknownModelFailsBeforeTranscription() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &r) {
+    return fakeLlm(r, {"other-model"});
+  };
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  q.enqueue(job);
+  QElapsedTimer t;
+  t.start();
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 10000);
+  const QString result = r.result.value(job.id);
+  QVERIFY2(result.contains("has no model"), qPrintable(result));
+  QCOMPARE(server.requests.size(), 1); // Only the check.
+  QVERIFY(!QFile::exists(job.outputSrtPath)); // No transcription ran.
+  QVERIFY(t.elapsed() < 5000);
+}
+
+void TstPipeline::stopDuringTranslation() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  const int id = job.id;
+  // The server never answers a chat request. The user stops the job while
+  // the first request waits.
+  FakeTranslateServer server;
+  server.handler = [&bp, id](const FakeTranslateServer::Request &req) {
+    if (req.path == "/v1/models")
+      return fakeLlm(req, {"test-model"});
+    bp.cancelJob(id);
+    FakeTranslateServer::Reply rep;
+    rep.noReply = true;
+    return rep;
+  };
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  q.enqueue(job);
+  bp.start(1);
+  // The request timeout is 300 s. The stop must not wait for it.
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, 60000);
+  QCOMPARE(r.result.value(id), QString("cancelled"));
+  QVERIFY(!QFile::exists(job.outputSrtPath));
+}
+
+void TstPipeline::translationShowsProgress() {
+  const QString m = model(kWhisperTiny);
+  if (m.isEmpty())
+    QSKIP("whisper-tiny model is missing");
+  FakeTranslateServer server;
+  server.handler = [](const FakeTranslateServer::Request &r) {
+    return fakeLlm(r, {"test-model"});
+  };
+  JobQueue q;
+  BatchProcessor bp(&q);
+  Recorder r(bp);
+  Job job = makeJobs(1, m)[0];
+  job.enableTranslation = true;
+  job.targetLanguage = "fr";
+  job.translationMethod = TranslationMethod::LlmServer;
+  job.translationEndpoint = server.url() + "/v1";
+  job.llmModel = "test-model";
+  q.enqueue(job);
+  bp.start(1);
+  QTRY_COMPARE_WITH_TIMEOUT(r.completions, 1, kTimeoutMs);
+  QCOMPARE(r.result.value(job.id), QString("finished"));
+  // The end of the translation shows as 88 %, before "Writing SRT".
+  QVERIFY(r.progress.contains(qMakePair(88, QString("Translating"))));
+  int last = 0;
+  for (const auto &p : std::as_const(r.progress)) {
+    QVERIFY2(p.first >= last, qPrintable(p.second));
+    last = p.first;
+  }
 }
 
 void TstPipeline::hardSubtitlesOrClearError() {
