@@ -22,6 +22,10 @@ private slots:
   void lastInputDirFallsBackToMovies();
   void translationMethodSurvivesRestart();
   void wrapTextIsOnAndSurvivesRestart();
+  void llmSettingsSurviveRestart();
+  void llmApiKeyIsNotSaved();
+  void llmApiKeyFallsBackToEnvironment();
+  void methodShowsItsFields();
 
 private:
   template <typename T> static T *find(SettingsPanel &p, const char *name) {
@@ -165,6 +169,69 @@ void TstSettings::wrapTextIsOnAndSurvivesRestart() {
   }
   SettingsPanel q;
   QVERIFY(!q.wrapTextEnabled());
+}
+
+void TstSettings::llmSettingsSurviveRestart() {
+  {
+    SettingsPanel p;
+    QComboBox *m = find<QComboBox>(p, "methodCombo");
+    QVERIFY(m->findData("llm") >= 0);
+    m->setCurrentIndex(m->findData("llm"));
+    QCOMPARE(p.llmEndpoint(), QString("http://127.0.0.1:8000/v1")); // Default.
+    QVERIFY(p.llmThinkingOff()); // The default is on.
+    find<QLineEdit>(p, "llmEndpointEdit")->setText("http://10.0.0.2:8000/v1");
+    find<QLineEdit>(p, "llmModelEdit")->setText("Qwen3.5-35B-A3B-FP8");
+    QTest::mouseClick(find<QCheckBox>(p, "llmThinkingCheck"), Qt::LeftButton);
+  }
+  SettingsPanel q;
+  QCOMPARE(q.translationMethod(), QString("llm"));
+  QCOMPARE(q.llmEndpoint(), QString("http://10.0.0.2:8000/v1"));
+  QCOMPARE(q.llmModel(), QString("Qwen3.5-35B-A3B-FP8"));
+  QVERIFY(!q.llmThinkingOff());
+  QVERIFY(!find<QWidget>(q, "llmBox")->isHidden());
+  // The LibreTranslate endpoint is a separate value. It did not change.
+  QCOMPARE(q.translationEndpoint(), QString("http://127.0.0.1:5001"));
+}
+
+void TstSettings::llmApiKeyIsNotSaved() {
+  {
+    SettingsPanel p;
+    QLineEdit *k = find<QLineEdit>(p, "llmApiKeyEdit");
+    QCOMPARE(k->echoMode(), QLineEdit::Password);
+    k->setText("secret-key");
+    QCOMPARE(p.llmApiKey(), QString("secret-key"));
+  }
+  QSettings s;
+  for (const QString &key : s.allKeys())
+    QVERIFY2(!s.value(key).toString().contains("secret-key"), qPrintable(key));
+  SettingsPanel q;
+  QVERIFY(find<QLineEdit>(q, "llmApiKeyEdit")->text().isEmpty());
+}
+
+void TstSettings::llmApiKeyFallsBackToEnvironment() {
+  struct Unset {
+    ~Unset() { qunsetenv("SGA_LLM_API_KEY"); }
+  } unset;
+  qputenv("SGA_LLM_API_KEY", "env-key");
+  SettingsPanel p;
+  QCOMPARE(p.llmApiKey(), QString("env-key"));
+  find<QLineEdit>(p, "llmApiKeyEdit")->setText("typed-key");
+  QCOMPARE(p.llmApiKey(), QString("typed-key"));
+}
+
+void TstSettings::methodShowsItsFields() {
+  SettingsPanel p;
+  QComboBox *m = find<QComboBox>(p, "methodCombo");
+  QWidget *libre = find<QWidget>(p, "libreTranslateBox");
+  QWidget *llm = find<QWidget>(p, "llmBox");
+  QVERIFY(!libre->isHidden());
+  QVERIFY(llm->isHidden());
+  m->setCurrentIndex(m->findData("llm"));
+  QVERIFY(libre->isHidden());
+  QVERIFY(!llm->isHidden());
+  m->setCurrentIndex(m->findData("whisper"));
+  QVERIFY(libre->isHidden());
+  QVERIFY(llm->isHidden());
 }
 
 QTEST_MAIN(TstSettings)

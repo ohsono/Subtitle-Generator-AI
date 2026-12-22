@@ -314,6 +314,7 @@ Turn on **Translation** in Settings, then select a **Method**:
 | :--- | :--- | :--- | :--- | :--- |
 | **LibreTranslate server** | The text of each cue, after the transcription | Yes | Each language that the server has | Any |
 | **Whisper (speech to English)** | Whisper translates the speech directly | No | English only | A multilingual Whisper model (not `.en`) |
+| **LLM server (OpenAI-compatible)** | The text of 25 cues in each request, after the transcription | Yes | Each language that the LLM knows | Any |
 
 *   **LibreTranslate:** start the server before the job, for example
     `libretranslate --port 5001 --load-only ja,en`, and set the **API Endpoint**.
@@ -323,6 +324,21 @@ Turn on **Translation** in Settings, then select a **Method**:
 *   **Whisper:** only Whisper gives timestamps when it translates. Canary and Granite
     can also translate, but they give no timestamps, so they cannot make subtitles.
     Cohere Transcribe 2 cannot translate.
+*   **LLM server:** use a server with the OpenAI API, for example vLLM, Ollama
+    (`http://127.0.0.1:11434/v1`) or the llama.cpp server. Set the **LLM Endpoint**
+    (with `/v1`) and the **Model** (a name from `GET /v1/models`).
+    *   The job checks the server and the model before the transcription starts.
+    *   Each request has 25 cues and 5 earlier cues for context. If the reply has no
+        text for a cue, the app sends that cue again in a smaller request.
+    *   The number of cues and their times do not change. Then the app splits long
+        cues to fit the frame.
+    *   A request with no answer in 300 s fails. The log shows only counts, never
+        the subtitle text.
+    *   **API Key:** the app does not save the key. If the field is empty, the app
+        uses the environment variable `SGA_LLM_API_KEY`.
+    *   **Turn off model thinking** (on by default) sends
+        `chat_template_kwargs: {"enable_thinking": false}`, so Qwen3 models answer
+        fast. If the server refuses the field, clear the box.
 *   If the translation fails, the job keeps the untranslated SRT file.
 
 ### Job queue and saved settings
@@ -338,7 +354,8 @@ Turn on **Translation** in Settings, then select a **Method**:
 ### Tests and CI
 
 *   `make test` runs the unit tests: cue rules, the cut of long audio into pieces,
-    job queue, translation (with a fake LibreTranslate server), saved settings and
+    job queue, translation (with a fake LibreTranslate server and a fake LLM
+    server), saved settings and
     the Job Queue buttons.
 *   `make test-pipeline` runs real jobs. It needs `whisper-tiny-Q8_0.gguf` and
     `cohere-transcribe-2.0-nano-Q8_0.gguf` in the models folder, or set

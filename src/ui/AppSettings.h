@@ -28,6 +28,10 @@ inline constexpr char kTransMethod[] = "translation/method";
 inline constexpr char kSourceLang[] = "translation/source";
 inline constexpr char kTargetLang[] = "translation/target";
 inline constexpr char kEndpoint[] = "translation/endpoint";
+// The "llm" method. The app does not save the API key.
+inline constexpr char kLlmEndpoint[] = "translation/llmEndpoint";
+inline constexpr char kLlmModel[] = "translation/llmModel";
+inline constexpr char kLlmThinkingOff[] = "translation/llmThinkingOff";
 
 inline bool contains(const char *key) { return QSettings().contains(key); }
 

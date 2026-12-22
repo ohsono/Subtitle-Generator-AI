@@ -70,6 +70,7 @@ set(SOURCES
     src/core/MediaProbe.cpp
     src/core/SubtitleLayout.cpp
     src/core/TranslationEngine.cpp
+    src/core/LlmTranslator.cpp
     src/core/SubtitleWriter.cpp
     src/core/VideoEmbedder.cpp
     src/pipeline/JobQueue.cpp
@@ -103,6 +104,7 @@ set(HEADERS
     src/core/MediaProbe.h
     src/core/SubtitleLayout.h
     src/core/TranslationEngine.h
+    src/core/LlmTranslator.h
     src/core/SubtitleWriter.h
     src/core/VideoEmbedder.h
     src/pipeline/Job.h
@@ -291,6 +293,11 @@ if(SGA_BUILD_TESTS)
         SOURCES src/core/TranslationEngine.cpp src/core/TranslationEngine.h
                 tests/FakeTranslateServer.h
         LIBS Qt6::Network)
+    sga_add_test(tst_llmtranslation LABEL unit
+        SOURCES src/core/LlmTranslator.cpp src/core/LlmTranslator.h
+                src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                tests/FakeTranslateServer.h
+        LIBS Qt6::Network)
     sga_add_test(tst_settings LABEL unit
         SOURCES src/ui/panels/SettingsPanel.cpp src/ui/panels/SettingsPanel.h
                 src/ui/AppSettings.h
@@ -329,6 +336,7 @@ if(SGA_BUILD_TESTS)
                 src/core/MediaProbe.cpp src/core/MediaProbe.h
                 src/core/SubtitleLayout.cpp src/core/SubtitleLayout.h
                 src/core/TranslationEngine.cpp src/core/TranslationEngine.h
+                src/core/LlmTranslator.cpp src/core/LlmTranslator.h
                 src/core/SubtitleWriter.cpp src/core/SubtitleWriter.h
                 src/core/VideoEmbedder.cpp src/core/VideoEmbedder.h
                 src/logging/Logger.cpp src/logging/Logger.h

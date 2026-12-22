@@ -2,6 +2,7 @@
 #include "../core/AudioExtractor.h"
 #include "../core/CueBuilder.h"
 #include "../core/FfmpegLocator.h"
+#include "../core/LlmTranslator.h"
 #include "../core/MediaProbe.h"
 #include "../core/SubtitleLayout.h"
 #include "../core/SubtitleWriter.h"
@@ -14,6 +15,17 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QThread>
+
+namespace {
+// Gives the LLM settings of a job to a translator.
+void configure(LlmTranslator &t, const Job &job) {
+  if (!job.translationEndpoint.isEmpty())
+    t.setEndpoint(job.translationEndpoint);
+  t.setModel(job.llmModel);
+  t.setApiKey(job.llmApiKey);
+  t.setThinkingOff(job.llmThinkingOff);
+}
+} // namespace
 
 QAtomicInt Job::s_idCounter(1);
 
@@ -61,7 +73,17 @@ void ProcessingWorker::run() {
     emit failed(m_job.id, msg);
     return;
   }
-  if (translate && !whisperTranslate) {
+  const bool llmTranslate =
+      translate && m_job.translationMethod == TranslationMethod::LlmServer;
+  if (llmTranslate) {
+    LlmTranslator check;
+    configure(check, m_job);
+    if (!check.checkServer()) {
+      LOG_ERROR(QString("Job #%1: %2").arg(m_job.id).arg(check.lastError()));
+      emit failed(m_job.id, check.lastError());
+      return;
+    }
+  } else if (translate && !whisperTranslate) {
     TranslationEngine check;
     if (!m_job.translationEndpoint.isEmpty())
       check.setEndpoint(m_job.translationEndpoint);
@@ -145,7 +167,16 @@ void ProcessingWorker::run() {
 
   QString translationError;
   // The Whisper method translated during the transcription.
-  if (translate && !whisperTranslate) {
+  if (llmTranslate) {
+    emit progress(m_job.id, 86, "Translating");
+    LlmTranslator translator;
+    configure(translator, m_job);
+    connect(&translator, &LlmTranslator::logMessage,
+            [](const QString &msg) { LOG_INFO(msg); });
+    if (!translator.translate(segments, m_job.sourceLanguage,
+                              m_job.targetLanguage))
+      translationError = translator.lastError();
+  } else if (translate && !whisperTranslate) {
     emit progress(m_job.id, 86, "Translating");
     TranslationEngine translator;
     if (!m_job.translationEndpoint.isEmpty())

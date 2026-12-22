@@ -23,8 +23,15 @@ public:
   bool fastModeEnabled() const;
   int parallelJobCount() const;
   QString translationEndpoint() const;
-  // "libretranslate" or "whisper".
+  // "libretranslate", "whisper" or "llm".
   QString translationMethod() const;
+  // The settings of the "llm" method.
+  QString llmEndpoint() const;
+  QString llmModel() const;
+  // The key in the field. If the field is empty, the environment variable
+  // SGA_LLM_API_KEY. The app does not save the key.
+  QString llmApiKey() const;
+  bool llmThinkingOff() const;
   void setModelPath(const QString &path);
 
   // Subtitle customizer
@@ -44,6 +51,8 @@ private slots:
   void refreshModels();
   void openModelManager();
   void pickColor();
+  // Shows the fields of the selected translation method.
+  void updateMethodFields();
 
 private:
   QComboBox *m_modelCombo;
@@ -56,6 +65,13 @@ private:
   ToggleSwitch *m_fastModeToggle;
   QSpinBox *m_parallelSpin;
   QLineEdit *m_endpointEdit;
+  // The fields of each method. Only the fields of the selected method show.
+  QWidget *m_libreBox;
+  QWidget *m_llmBox;
+  QLineEdit *m_llmEndpointEdit;
+  QLineEdit *m_llmModelEdit;
+  QLineEdit *m_llmKeyEdit;
+  QCheckBox *m_llmThinkingCheck;
   QLabel *m_modelTierLabel;
 
   // Subtitle styling widgets
